@@ -18,13 +18,15 @@ export default function ToastContainer({ toasts, onDismiss }) {
   }
 
   return (
-    <div aria-live="polite" className="toast-stack">
+    <div aria-live="polite" className="toast-stack" data-testid="toast-stack">
       {toasts.map((toast) => {
         const Icon = toastIcons[toast.variant] ?? IconInfo;
         return (
           <div
             className={`toast-item toast-${toast.variant}`}
+            data-testid={`toast-${toast.variant}`}
             key={toast.id}
+            role="status"
           >
             <span className="toast-icon">
               <Icon size={18} />
