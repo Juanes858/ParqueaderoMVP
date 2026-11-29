@@ -28,9 +28,9 @@ it("uses the existing OAuth form contract and authenticated-user route", async (
   await login("operator", "not-stored");
   await getCurrentUser();
 
-  expect(fetchMock.mock.calls[0][0]).toBe("/auth/login");
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/auth/login");
   expect(fetchMock.mock.calls[0][1].body).toBe(
     "username=operator&password=not-stored",
   );
-  expect(fetchMock.mock.calls[1][0]).toBe("/auth/me");
+  expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/auth/me");
 });
