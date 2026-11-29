@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from random import Random
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import (
@@ -9,17 +10,20 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     status,
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock, get_clock
 from app.core.config import settings
 from app.core.database import get_db
+from app.modules.accesos.application.carriles import (
+    listar_carriles as listar_carriles_por_sentido,
+)
 from app.modules.accesos.application.entry import RegistrarEntradaUseCase
 from app.modules.accesos.application.services import (
     ValidarSalidaVehiculoUseCase,
@@ -48,7 +52,7 @@ from app.modules.accesos.infrastructure.imagen import (
     guardar_imagen,
     validar_imagen,
 )
-from app.modules.accesos.infrastructure.models import Carril, Sede
+from app.modules.accesos.infrastructure.models import Carril
 from app.modules.auth.api.dependencies import requiere_rol
 from app.modules.auth.domain.entities import Rol
 from app.modules.cobros.domain.motor_cobro import TarifaNoConfiguradaError
@@ -141,6 +145,7 @@ class EntradaResponse(BaseModel):
     confianza_lpr: float
     foto_url: str | None = None
     codigo_referencia: str | None = None
+    tipo_vehiculo: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -161,6 +166,7 @@ class EntradaImagenResponse(BaseModel):
     confianza_lpr: float
     foto_url: str | None = None
     codigo_referencia: str | None = None
+    tipo_vehiculo: str | None = None
     tipo_movimiento: str = "ENTRADA"
     barrera_abre: bool = True
     motivo: str | None = None
@@ -184,6 +190,7 @@ class SalidaRequest(BaseModel):
 class SalidaResponse(BaseModel):
     placa: str
     carril_id: UUID
+    tipo_vehiculo: str | None = None
     barrera_abre: bool
     motivo: str
     registrado_en: datetime
@@ -335,16 +342,13 @@ def _resolver_carril_salida(
 @router.get(
     "/carriles",
     response_model=list[CarrilResponse],
-    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR, Rol.ADMINISTRADOR))],
 )
 def listar_carriles(
+    sentido: Literal["ENTRADA", "SALIDA"] | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> list[CarrilResponse]:
-    filas = db.execute(
-        select(Carril, Sede.nombre)
-        .join(Sede, Carril.sede_id == Sede.id)
-        .order_by(Carril.sentido, Sede.nombre, Carril.id)
-    ).all()
+    filas = listar_carriles_por_sentido(db, sentido=sentido)
     return [
         CarrilResponse(
             id=carril.id,
@@ -551,6 +555,7 @@ async def registrar_entrada_por_imagen(
             confianza_lpr=lectura.confianza,
             foto_url=foto_url_respuesta,
             codigo_referencia=salida["codigo_referencia"],
+            tipo_vehiculo=salida.get("tipo_vehiculo"),
             tipo_movimiento="SALIDA",
             barrera_abre=salida["barrera_abre"],
             motivo=salida["motivo"],
@@ -604,6 +609,7 @@ async def registrar_entrada_por_imagen(
         confianza_lpr=resultado.confianza_lpr,
         foto_url=resultado.foto_url,
         codigo_referencia=resultado.codigo_referencia,
+        tipo_vehiculo=resultado.tipo_vehiculo,
         tipo_movimiento="ENTRADA",
         barrera_abre=True,
         motivo=(
