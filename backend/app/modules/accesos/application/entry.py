@@ -103,7 +103,7 @@ class RegistrarEntradaUseCase:
         evento_id: UUID,
         placa: str,
         carril_id: UUID,
-        ocurrido_en: datetime,
+        ocurrido_en: datetime | None = None,
         confianza_lpr: float = 1.0,
         lectura_manual: bool = False,
         foto_url: str | None = None,
@@ -116,7 +116,9 @@ class RegistrarEntradaUseCase:
                 lectura_manual=lectura_manual,
             ),
             carril_id=carril_id,
-            ocurrido_en=ocurrido_en,
+            ocurrido_en=(
+                ocurrido_en if ocurrido_en is not None else self._clock.now()
+            ),
             foto_url=foto_url,
         )
 
@@ -154,7 +156,7 @@ class RegistrarEntradaUseCase:
         ):
             raise EventoAccesoDuplicadoError()
 
-        placa_normalizada = lectura.placa.strip().upper()
+        placa_normalizada = ClasificadorPlaca.normalizar(lectura.placa)
         carril = self._db.get(Carril, carril_id)
         if carril is None:
             raise CarrilNoEncontradoError()
