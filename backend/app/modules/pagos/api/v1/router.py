@@ -14,6 +14,7 @@ from app.modules.accesos.infrastructure.models import Sede
 from app.modules.auth.api.dependencies import requiere_rol
 from app.modules.auth.domain.entities import Rol
 from app.modules.cobros.domain.states import TransicionCobroInvalidaError
+from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.pagos.application.services import (
     ConfirmarPagoPorReferenciaUseCase,
     RegistrarPagoEfectivoUseCase,
@@ -90,8 +91,45 @@ class PagoReferenciaConfirmadoResponse(BaseModel):
     salida_habilitada: bool
 
 
+class CobroPendienteResponse(BaseModel):
+    cobro_id: UUID
+    placa: str
+    sede_id: UUID
+    sede_nombre: str
+    dia_operativo: date
+    valor: Decimal
+
+
 class ErrorResponse(BaseModel):
     detail: str
+
+
+@router.get(
+    "/pendientes",
+    response_model=list[CobroPendienteResponse],
+    summary="Listar cobros pendientes para el operador",
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+def consultar_cobros_pendientes(
+    db: Session = Depends(get_db),
+) -> list[CobroPendienteResponse]:
+    filas = db.execute(
+        select(Cobro, Sede.nombre)
+        .join(Sede, Cobro.sede_id == Sede.id)
+        .where(Cobro.estado == "PENDIENTE")
+        .order_by(Cobro.dia_operativo.desc(), Cobro.placa)
+    ).all()
+    return [
+        CobroPendienteResponse(
+            cobro_id=cobro.id,
+            placa=cobro.placa,
+            sede_id=cobro.sede_id,
+            sede_nombre=sede_nombre,
+            dia_operativo=cobro.dia_operativo,
+            valor=cobro.valor,
+        )
+        for cobro, sede_nombre in filas
+    ]
 
 
 @router.get(

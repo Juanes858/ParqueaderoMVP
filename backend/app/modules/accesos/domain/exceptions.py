@@ -47,10 +47,37 @@ class EventoAccesoDuplicadoError(IngresoRechazadoError):
 class CupoLlenoError(IngresoRechazadoError):
     def __init__(self, tipo_vehiculo: str) -> None:
         super().__init__(
-            "LLENO",
-            f"No hay cupos disponibles para {tipo_vehiculo} (estado LLENO).",
+            "CUPO_LLENO",
+            f"No hay cupos disponibles para {tipo_vehiculo} (estado CUPO_LLENO).",
         )
         self.tipo_vehiculo = tipo_vehiculo
+
+
+class SinCuposConfiguradosError(IngresoRechazadoError):
+    def __init__(self, tipo_vehiculo: str) -> None:
+        super().__init__(
+            "SIN_CUPOS_CONFIGURADOS",
+            f"No hay cupos configurados para {tipo_vehiculo} en la sede.",
+        )
+        self.tipo_vehiculo = tipo_vehiculo
+
+
+class PlacaYaDentroError(IngresoRechazadoError):
+    def __init__(self, placa: str) -> None:
+        super().__init__(
+            "PLACA_YA_DENTRO",
+            f"La placa {placa} ya se encuentra dentro de la sede.",
+        )
+        self.placa = placa
+
+
+class PlacaNoEstaDentroError(IngresoRechazadoError):
+    def __init__(self, placa: str) -> None:
+        super().__init__(
+            "PLACA_NO_ESTA_DENTRO",
+            f"La placa {placa} no registra ingreso activo dentro de la sede.",
+        )
+        self.placa = placa
 
 
 class NombreImagenInvalidoError(IngresoRechazadoError):
@@ -75,29 +102,3 @@ class ImagenDemasiadoGrandeError(IngresoRechazadoError):
             "IMAGEN_DEMASIADO_GRANDE",
             f"La imagen supera el tamaño máximo permitido de {maximo} bytes.",
         )
-
-
-class VehiculoYaActivoError(IngresoRechazadoError):
-    def __init__(
-        self,
-        placa: str,
-        hora_entrada: str | None = None,
-        codigo_referencia: str | None = None,
-    ) -> None:
-        detalles = [f"El vehículo {placa} ya se encuentra dentro del parqueadero"]
-        extra: list[str] = []
-        if hora_entrada:
-            extra.append(f"entrada: {hora_entrada}")
-        if codigo_referencia:
-            extra.append(f"referencia: {codigo_referencia}")
-        if extra:
-            detalles.append(f"({', '.join(extra)})")
-        mensaje = (
-            " ".join(detalles)
-            + ". Valide el código de referencia y registre la salida "
-            "antes de reingresar."
-        )
-        super().__init__("VEHICULO_YA_ACTIVO", mensaje)
-        self.placa = placa
-        self.hora_entrada = hora_entrada
-        self.codigo_referencia = codigo_referencia

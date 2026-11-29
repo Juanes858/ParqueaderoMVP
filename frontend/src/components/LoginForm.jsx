@@ -62,7 +62,7 @@ export default function LoginForm({ onSubmit, error, loading }) {
             <p className="eyebrow eyebrow-accent">Acceso seguro</p>
             <h2 id="login-title">Iniciar sesión</h2>
             <p className="muted">
-              Ingresa tus credenciales para acceder al sistema.
+              Ingresa tus credenciales de operador o administrador.
             </p>
             <form className="stack-form" onSubmit={handleSubmit}>
               <Field label="Usuario" htmlFor="login-username">

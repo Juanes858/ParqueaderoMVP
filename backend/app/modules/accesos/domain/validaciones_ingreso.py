@@ -4,6 +4,8 @@ from typing import Protocol
 from app.modules.accesos.domain.exceptions import (
     ConfianzaLPRInsuficienteError,
     CupoLlenoError,
+    PlacaYaDentroError,
+    SinCuposConfiguradosError,
 )
 
 
@@ -16,6 +18,8 @@ class ContextoValidacionIngreso:
     tipo_vehiculo: str = ""
     ocupacion_actual: int = 0
     cupo_maximo: int = 1
+    placa_ya_dentro: bool = False
+    placa: str = ""
 
 
 class ValidadorIngreso(Protocol):
@@ -41,14 +45,23 @@ class ValidadorConfianza:
             raise ConfianzaLPRInsuficienteError()
 
 
-class ValidadorCupo:
-    """Valida si hay cupo disponible para el tipo de vehículo; si no, marca LLENO."""
+class ValidadorAntiPassback:
+    """Impide registrar una segunda entrada si la placa ya está dentro de la sede."""
 
     def validar(self, contexto: ContextoValidacionIngreso) -> None:
-        sin_cupo_configurado = contexto.cupo_maximo <= 0
-        cupo_alcanzado = contexto.ocupacion_actual >= contexto.cupo_maximo
-        if sin_cupo_configurado or cupo_alcanzado:
-            raise CupoLlenoError(contexto.tipo_vehiculo or "VEHICULO")
+        if contexto.placa_ya_dentro:
+            raise PlacaYaDentroError(contexto.placa or "VEHICULO")
+
+
+class ValidadorCupo:
+    """Valida si hay cupos configurados y disponibles para el tipo de vehículo."""
+
+    def validar(self, contexto: ContextoValidacionIngreso) -> None:
+        tipo = contexto.tipo_vehiculo or "VEHICULO"
+        if contexto.cupo_maximo <= 0:
+            raise SinCuposConfiguradosError(tipo)
+        if contexto.ocupacion_actual >= contexto.cupo_maximo:
+            raise CupoLlenoError(tipo)
 
 
 class ValidadorPaseVigente:

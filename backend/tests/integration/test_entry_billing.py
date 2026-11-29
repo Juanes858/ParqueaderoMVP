@@ -18,6 +18,7 @@ from app.core.database import get_db
 from app.main import app
 from app.modules.accesos.application.entry import RegistrarEntradaUseCase
 from app.modules.accesos.application.services import ValidarSalidaVehiculoUseCase
+from app.modules.accesos.domain.exceptions import PlacaYaDentroError
 from app.modules.accesos.domain.lectores import LectorManual, LectorSimulado
 from app.modules.accesos.infrastructure.models import (
     Carril,
@@ -284,6 +285,7 @@ def test_new_operating_day_after_0550_creates_a_new_daytime_charge(
 ) -> None:
     client, headers = operator_client
     sede, lane = _new_sede(db_session, "CambioDia")
+    exit_lane = _new_exit_lane(db_session, sede)
     tarifas = _add_standard_tariffs(db_session, sede)
 
     previous_day = _entry(
@@ -293,6 +295,17 @@ def test_new_operating_day_after_0550_creates_a_new_daytime_charge(
         "ABC123",
         datetime(2026, 3, 10, 5, 50, tzinfo=LOCAL_ZONE),
     )
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa="ABC123",
+            carril_id=exit_lane.id,
+            ocurrido_en=datetime(2026, 3, 10, 8, 30, tzinfo=LOCAL_ZONE),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.flush()
     next_day = _entry(
         client,
         headers,
@@ -463,7 +476,7 @@ def test_simulated_entry_requires_operator_and_documents_openapi_schema(
         json={**payload, "placa": "abc-123"},
     )
     assert duplicada.status_code == 409
-    assert "VEHICULO_YA_ACTIVO" in duplicada.json()["detail"]
+    assert "PLACA_YA_DENTRO" in duplicada.json()["detail"]
 
     openapi = client.get("/openapi.json").json()
     simulated_schema = openapi["components"]["schemas"]["EntradaSimuladaRequest"]
@@ -508,6 +521,7 @@ def test_reentry_without_pass_reuses_same_operating_day_charge(
 ) -> None:
     client, headers = operator_client
     sede, lane = _new_sede(db_session, "Reingreso")
+    exit_lane = _new_exit_lane(db_session, sede)
     _add_standard_tariffs(db_session, sede)
     first = _entry(
         client,
@@ -516,6 +530,17 @@ def test_reentry_without_pass_reuses_same_operating_day_charge(
         "ABC123",
         datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE),
     )
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa="ABC123",
+            carril_id=exit_lane.id,
+            ocurrido_en=datetime(2026, 3, 10, 21, 0, tzinfo=LOCAL_ZONE),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.flush()
     second = _entry(
         client,
         headers,
@@ -580,12 +605,15 @@ def test_concurrent_charge_inserts_leave_one_charge(
     def register_entry() -> bool:
         with sessions() as session:
             barrier.wait(timeout=10)
-            result = RegistrarEntradaUseCase(session).ejecutar(
-                evento_id=uuid4(),
-                placa=placa,
-                carril_id=carril_id,
-                ocurrido_en=instante,
-            )
+            try:
+                result = RegistrarEntradaUseCase(session).ejecutar(
+                    evento_id=uuid4(),
+                    placa=placa,
+                    carril_id=carril_id,
+                    ocurrido_en=instante,
+                )
+            except PlacaYaDentroError:
+                return False
             return result.cobro_creado
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -609,7 +637,7 @@ def test_concurrent_charge_inserts_leave_one_charge(
 
     assert sorted(results) == [False, True]
     assert charge_count == 1
-    assert event_count == 2
+    assert 1 <= event_count <= 2
 
 
 def test_scenario_1_motorcycle_entry_and_exit_are_recorded_without_charge(
@@ -674,6 +702,11 @@ def test_scenario_3_and_4_paid_car_reenters_without_a_second_charge(
         plate,
         datetime(2026, 3, 10, 15, 0, tzinfo=LOCAL_ZONE),
     )
+    second_exit = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 10, 16, 0, tzinfo=LOCAL_ZONE)),
+    ).ejecutar(plate, exit_lane.id)
+    assert second_exit["barrera_abre"] is True
     reentry_22 = _entry(
         client,
         headers,
@@ -693,7 +726,7 @@ def test_scenario_3_and_4_paid_car_reenters_without_a_second_charge(
         db_session.query(EventoAcceso)
         .filter(EventoAcceso.placa == plate)
         .count()
-        == 4
+        == 5
     )
     assert (
         db_session.query(Cobro)
@@ -793,6 +826,7 @@ def test_scenario_8_monday_pass_does_not_prevent_tuesday_daytime_charge(
 ) -> None:
     client, headers = operator_client
     sede, entry_lane = _new_sede(db_session, "Escenario8")
+    exit_lane = _new_exit_lane(db_session, sede)
     tariffs = _add_standard_tariffs(db_session, sede)
     monday_entry_at = datetime(2026, 3, 9, 19, 0, tzinfo=LOCAL_ZONE)
     monday_entry = _entry(client, headers, entry_lane, "ABC123", monday_entry_at)
@@ -802,6 +836,12 @@ def test_scenario_8_monday_pass_does_not_prevent_tuesday_daytime_charge(
     monday_charge = db_session.get(Cobro, UUID(monday_entry.json()["cobro_id"]))
     assert monday_charge is not None
     prepare_paid_pass(monday_charge, monday_entry_at)
+
+    exit_monday = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 9, 21, 0, tzinfo=LOCAL_ZONE)),
+    ).ejecutar("ABC123", exit_lane.id)
+    assert exit_monday["barrera_abre"] is True
 
     tuesday_entry = _entry(
         client,
@@ -956,3 +996,179 @@ def test_cupo_por_tipo_estado_lleno_y_liberacion_al_salir(
         datetime(2026, 3, 10, 9, 5, tzinfo=LOCAL_ZONE),
     )
     assert r_carro_3.status_code == 201
+
+
+def test_anti_passback_blocks_double_entry_and_allows_reentry_after_exit(
+    db_session: Session,
+    operator_client: tuple[TestClient, dict[str, str]],
+    prepare_paid_pass: Callable[[Cobro, datetime], Pase],
+) -> None:
+    client, headers = operator_client
+    sede, entry_lane = _new_sede(db_session, "AntiPassback")
+    exit_lane = _new_exit_lane(db_session, sede)
+    _add_standard_tariffs(db_session, sede)
+
+    event_id = uuid4()
+    t1 = datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE)
+    first = client.post(
+        "/accesos/entrada",
+        headers=headers,
+        json={
+            "evento_id": str(event_id),
+            "placa": "APB123",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": t1.isoformat(),
+            "confianza_lpr": 0.99,
+        },
+    )
+    assert first.status_code == 201
+
+    idempotent_retry = client.post(
+        "/accesos/entrada",
+        headers=headers,
+        json={
+            "evento_id": str(event_id),
+            "placa": "APB123",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": t1.isoformat(),
+            "confianza_lpr": 0.99,
+        },
+    )
+    assert idempotent_retry.status_code == 409
+    assert "EVENTO_DUPLICADO" in idempotent_retry.json()["detail"]
+
+    double_entry = _entry(
+        client,
+        headers,
+        entry_lane,
+        "APB123",
+        datetime(2026, 3, 10, 8, 5, tzinfo=LOCAL_ZONE),
+    )
+    assert double_entry.status_code == 409
+    assert "PLACA_YA_DENTRO" in double_entry.json()["detail"]
+
+    cobro = db_session.get(Cobro, UUID(first.json()["cobro_id"]))
+    assert cobro is not None
+    prepare_paid_pass(cobro, t1)
+
+    exit_resp = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 10, 8, 10, tzinfo=LOCAL_ZONE)),
+    ).ejecutar("APB123", exit_lane.id)
+    assert exit_resp["barrera_abre"] is True
+
+    reentry = _entry(
+        client,
+        headers,
+        entry_lane,
+        "APB123",
+        datetime(2026, 3, 10, 8, 15, tzinfo=LOCAL_ZONE),
+    )
+    assert reentry.status_code == 201
+    assert reentry.json()["pase_vigente"] is True
+
+
+def test_exit_without_prior_entry_is_rejected_with_409(
+    db_session: Session,
+    operator_client: tuple[TestClient, dict[str, str]],
+) -> None:
+    client, headers = operator_client
+    sede, _ = _new_sede(db_session, "SalidaSinEntrada")
+    exit_lane = _new_exit_lane(db_session, sede)
+
+    response = client.post(
+        "/accesos/salida",
+        headers=headers,
+        json={"placa": "NOE123", "carril_id": str(exit_lane.id)},
+    )
+    assert response.status_code == 409
+    assert "PLACA_NO_ESTA_DENTRO" in response.json()["detail"]
+
+
+def test_real_occupancy_excludes_exited_and_rejected_entries(
+    db_session: Session,
+    operator_client: tuple[TestClient, dict[str, str]],
+) -> None:
+    client, headers = operator_client
+    sede, entry_lane = _new_sede(db_session, "OcupacionReal")
+    exit_lane = _new_exit_lane(db_session, sede)
+    sede.cupos_carro = 2
+    sede.cupos_moto = 0
+    db_session.flush()
+    _add_standard_tariffs(db_session, sede)
+
+    # Moto con cupos_moto=0 -> SIN_CUPOS_CONFIGURADOS (409)
+    moto_rejected = _entry(
+        client,
+        headers,
+        entry_lane,
+        "MOT12A",
+        datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE),
+    )
+    assert moto_rejected.status_code == 409
+    assert "SIN_CUPOS_CONFIGURADOS" in moto_rejected.json()["detail"]
+
+    # La moto rechazada no suma ocupacion; entran 2 carros hasta llenar (2/2)
+    c1 = _entry(
+        client,
+        headers,
+        entry_lane,
+        "CAR001",
+        datetime(2026, 3, 10, 8, 5, tzinfo=LOCAL_ZONE),
+    )
+    c2 = _entry(
+        client,
+        headers,
+        entry_lane,
+        "CAR002",
+        datetime(2026, 3, 10, 8, 10, tzinfo=LOCAL_ZONE),
+    )
+    assert c1.status_code == 201
+    assert c2.status_code == 201
+
+    # Rechazos por baja confianza tampoco inflan ocupacion ni generan cobro
+    low_conf = client.post(
+        "/accesos/entrada",
+        headers=headers,
+        json={
+            "evento_id": str(uuid4()),
+            "placa": "CAR003",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": datetime(2026, 3, 10, 8, 12, tzinfo=LOCAL_ZONE).isoformat(),
+            "confianza_lpr": 0.4,
+        },
+    )
+    assert low_conf.status_code == 422
+
+    # Tercer carro bloqueado por CUPO_LLENO
+    full = _entry(
+        client,
+        headers,
+        entry_lane,
+        "CAR003",
+        datetime(2026, 3, 10, 8, 15, tzinfo=LOCAL_ZONE),
+    )
+    assert full.status_code == 409
+    assert "CUPO_LLENO" in full.json()["detail"]
+
+    # Sale CAR001 -> libera un cupo real y puede entrar CAR003
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa="CAR001",
+            carril_id=exit_lane.id,
+            ocurrido_en=datetime(2026, 3, 10, 8, 20, tzinfo=LOCAL_ZONE),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.flush()
+
+    c3 = _entry(
+        client,
+        headers,
+        entry_lane,
+        "CAR003",
+        datetime(2026, 3, 10, 8, 25, tzinfo=LOCAL_ZONE),
+    )
+    assert c3.status_code == 201

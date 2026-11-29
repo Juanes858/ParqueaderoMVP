@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import Clock, SystemClock
 from app.core.config import build_operating_day_configuration
 from app.core.operating_day import OperatingDayService
+from app.modules.accesos.domain.exceptions import PlacaNoEstaDentroError
 from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
 from app.modules.accesos.infrastructure.models import (
     Carril,
@@ -30,75 +31,15 @@ def _normalizar_placa_segura(placa: str) -> str:
         return placa.strip().upper().replace(" ", "").replace("-", "")
 
 
-def vehiculo_en_parqueadero(db: Session, placa: str, sede_id: UUID) -> bool:
-    """Indica si el último evento de la placa en la sede fue una ENTRADA."""
-    placa_normalizada = _normalizar_placa_segura(placa)
-    ultimo_sentido = (
-        db.query(Carril.sentido)
-        .join(EventoAcceso, EventoAcceso.carril_id == Carril.id)
-        .filter(
-            EventoAcceso.placa == placa_normalizada,
-            Carril.sede_id == sede_id,
-        )
-        .order_by(
-            EventoAcceso.ocurrido_en.desc(),
-            case((Carril.sentido == "SALIDA", 1), else_=0).desc(),
-        )
-        .limit(1)
-        .scalar()
-    )
-    return ultimo_sentido == "ENTRADA"
-
-
-def obtener_estado_ingreso_activo(
+def listar_vehiculos_dentro_de_sede(
     db: Session,
-    placa: str,
-    sede_id: UUID,
-) -> dict[str, str | None] | None:
-    """Si el vehículo está activo en la sede, devuelve su hora de entrada y código."""
-    placa_normalizada = _normalizar_placa_segura(placa)
-    ultimo = (
-        db.query(Carril.sentido, EventoAcceso.ocurrido_en)
-        .join(EventoAcceso, EventoAcceso.carril_id == Carril.id)
-        .filter(
-            EventoAcceso.placa == placa_normalizada,
-            Carril.sede_id == sede_id,
-        )
-        .order_by(
-            EventoAcceso.ocurrido_en.desc(),
-            case((Carril.sentido == "SALIDA", 1), else_=0).desc(),
-        )
-        .first()
-    )
-    if ultimo is None or ultimo.sentido != "ENTRADA":
-        return None
-
-    cobro = (
-        db.query(Cobro)
-        .filter(
-            Cobro.placa == placa_normalizada,
-            Cobro.sede_id == sede_id,
-        )
-        .order_by(
-            Cobro.entrada_en.desc().nullslast(),
-            Cobro.dia_operativo.desc(),
-        )
-        .first()
-    )
-    hora_entrada = (
-        (cobro.entrada_en if cobro and cobro.entrada_en else ultimo.ocurrido_en)
-        .strftime("%d/%m/%Y %H:%M")
-    )
-    return {
-        "placa": placa_normalizada,
-        "hora_entrada": hora_entrada,
-        "codigo_referencia": cobro.codigo_referencia if cobro else None,
-    }
-
-
-def listar_vehiculos_activos(db: Session) -> list[dict]:
-    """Lista los vehículos actualmente dentro del parqueadero."""
-    filas = (
+    sede_id: UUID | None = None,
+    *,
+    tipo_vehiculo: str | None = None,
+    placa: str | None = None,
+) -> list[dict]:
+    """Fuente única de vehículos dentro: último evento por (placa, sede) es ENTRADA."""
+    query = (
         db.query(
             EventoAcceso.placa,
             Carril.sede_id,
@@ -110,17 +51,25 @@ def listar_vehiculos_activos(db: Session) -> list[dict]:
         .join(Carril, EventoAcceso.carril_id == Carril.id)
         .join(Sede, Carril.sede_id == Sede.id)
         .join(Vehiculo, EventoAcceso.placa == Vehiculo.placa)
-        .order_by(
-            EventoAcceso.ocurrido_en.asc(),
-            case((Carril.sentido == "ENTRADA", 0), else_=1).asc(),
-        )
-        .all()
     )
+    if sede_id is not None:
+        query = query.filter(Carril.sede_id == sede_id)
+    if tipo_vehiculo is not None:
+        query = query.filter(Vehiculo.tipo == tipo_vehiculo.upper())
+    if placa is not None:
+        query = query.filter(EventoAcceso.placa == _normalizar_placa_segura(placa))
+
+    filas = query.order_by(
+        EventoAcceso.ocurrido_en.asc(),
+        case((Carril.sentido == "ENTRADA", 0), else_=1).asc(),
+        EventoAcceso.id.asc(),
+    ).all()
 
     agrupado: dict[tuple[str, UUID], dict] = {}
     for fila in filas:
         clave = (fila.placa, fila.sede_id)
-        if clave not in agrupado:
+        registro = agrupado.get(clave)
+        if registro is None:
             agrupado[clave] = {
                 "placa": fila.placa,
                 "sede_id": fila.sede_id,
@@ -129,15 +78,50 @@ def listar_vehiculos_activos(db: Session) -> list[dict]:
                 "ultimo_sentido": fila.sentido,
                 "ultima_entrada": fila.ocurrido_en,
             }
-        registro = agrupado[clave]
+            continue
         registro["ultimo_sentido"] = fila.sentido
         if fila.sentido == "ENTRADA":
             registro["ultima_entrada"] = fila.ocurrido_en
 
+    return [
+        item
+        for item in agrupado.values()
+        if item["ultimo_sentido"] == "ENTRADA"
+    ]
+
+
+def contar_vehiculos_dentro_por_tipo(
+    db: Session,
+    sede_id: UUID,
+    tipo_vehiculo: str,
+) -> int:
+    """Cuenta vehículos actualmente dentro de la sede para un tipo dado."""
+    return len(
+        listar_vehiculos_dentro_de_sede(
+            db,
+            sede_id=sede_id,
+            tipo_vehiculo=tipo_vehiculo,
+        )
+    )
+
+
+def vehiculo_en_parqueadero(db: Session, placa: str, sede_id: UUID) -> bool:
+    """Indica si el último evento de la placa en la sede fue una ENTRADA."""
+    return bool(
+        listar_vehiculos_dentro_de_sede(
+            db,
+            sede_id=sede_id,
+            placa=placa,
+        )
+    )
+
+
+def listar_vehiculos_activos(db: Session) -> list[dict]:
+    """Lista los vehículos actualmente dentro del parqueadero."""
+    dentro = listar_vehiculos_dentro_de_sede(db)
+
     activos: list[dict] = []
-    for item in agrupado.values():
-        if item["ultimo_sentido"] != "ENTRADA":
-            continue
+    for item in dentro:
 
         cobro = (
             db.query(Cobro)
@@ -259,6 +243,13 @@ class ValidarSalidaVehiculoUseCase:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="La sede asociada al carril no existe.",
+            )
+
+        if not vehiculo_en_parqueadero(self.db, placa, sede.id):
+            err = PlacaNoEstaDentroError(placa)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"{err.codigo}: {err.mensaje}",
             )
 
         vehiculo = self.db.query(Vehiculo).filter(Vehiculo.placa == placa).first()
