@@ -195,7 +195,7 @@ def test_saved_threshold_and_schedule_apply_to_new_vehicle_entries(
 
     rejected = register_entry(0.9)
     assert rejected.status_code == 422
-    assert "CONFIANZA_LPR_INSUFICIENTE" in rejected.json()["detail"]
+    assert rejected.json()["detail"]["codigo"] == "CONFIANZA_LPR_INSUFICIENTE"
 
     updated = client.put(
         "/configuracion/operativa",

@@ -348,7 +348,8 @@ def test_missing_tariff_rejects_entry_without_zero_charge(
     )
 
     assert response.status_code == 409
-    assert "No hay tarifa vigente configurada" in response.json()["detail"]
+    assert response.json()["detail"]["codigo"] == "TARIFA_NO_CONFIGURADA"
+    assert "No hay tarifa vigente configurada" in response.json()["detail"]["mensaje"]
     assert db_session.query(Cobro).filter(Cobro.sede_id == sede.id).count() == 0
 
 
@@ -373,7 +374,7 @@ def test_low_confidence_rejects_entry_without_partial_records(
     )
 
     assert response.status_code == 422
-    assert "CONFIANZA_LPR_INSUFICIENTE" in response.json()["detail"]
+    assert response.json()["detail"]["codigo"] == "CONFIANZA_LPR_INSUFICIENTE"
     assert db_session.get(Vehiculo, "ABC123") is None
     assert db_session.get(EventoAcceso, event_id) is None
     assert _entry_counts(db_session, "ABC123", event_id) == (0, 0, 0)
@@ -396,7 +397,7 @@ def test_duplicate_event_id_returns_conflict_without_partial_records(
 
     assert first.status_code == 201
     assert response.status_code == 409
-    assert "EVENTO_DUPLICADO" in response.json()["detail"]
+    assert response.json()["detail"]["codigo"] == "EVENTO_DUPLICADO"
     assert db_session.get(Vehiculo, "DEF456") is None
     assert _entry_counts(db_session, "DEF456", event_id) == counts_before_duplicate
 
@@ -476,12 +477,22 @@ def test_simulated_entry_requires_operator_and_documents_openapi_schema(
         json={**payload, "placa": "abc-123"},
     )
     assert duplicada.status_code == 409
-    assert "PLACA_YA_DENTRO" in duplicada.json()["detail"]
+    assert duplicada.json()["detail"]["codigo"] == "PLACA_YA_DENTRO"
 
     openapi = client.get("/openapi.json").json()
     simulated_schema = openapi["components"]["schemas"]["EntradaSimuladaRequest"]
     assert "examples" in simulated_schema["properties"]["placa"]
     assert "examples" in simulated_schema["properties"]["confianza_lpr"]
+
+    error_schema = openapi["components"]["schemas"]["ErrorDetalleResponse"]
+    assert {"codigo", "mensaje"} <= set(error_schema["properties"])
+    for path in (
+        "/accesos/entrada",
+        "/accesos/entrada/imagen",
+        "/accesos/entrada/simulada",
+        "/accesos/salida",
+    ):
+        assert "409" in openapi["paths"][path]["post"]["responses"]
 
 
 def test_entry_use_case_accepts_interchangeable_readers(
@@ -978,7 +989,7 @@ def test_cupo_por_tipo_estado_lleno_y_liberacion_al_salir(
     # 2. Segundo carro es rechazado con LLENO (409) y no crea cobro extra
     r_carro_2 = _entry(client, headers, entry_lane, "DEF456", t2)
     assert r_carro_2.status_code == 409
-    assert "LLENO" in r_carro_2.json()["detail"]
+    assert r_carro_2.json()["detail"]["codigo"] == "CUPO_LLENO"
     assert db_session.query(Cobro).filter(Cobro.sede_id == sede.id).count() == 1
 
     # 3. Moto sigue entrando porque tiene su propio cupo independiente
@@ -1039,7 +1050,7 @@ def test_anti_passback_blocks_double_entry_and_allows_reentry_after_exit(
         },
     )
     assert idempotent_retry.status_code == 409
-    assert "EVENTO_DUPLICADO" in idempotent_retry.json()["detail"]
+    assert idempotent_retry.json()["detail"]["codigo"] == "EVENTO_DUPLICADO"
 
     double_entry = _entry(
         client,
@@ -1049,7 +1060,7 @@ def test_anti_passback_blocks_double_entry_and_allows_reentry_after_exit(
         datetime(2026, 3, 10, 8, 5, tzinfo=LOCAL_ZONE),
     )
     assert double_entry.status_code == 409
-    assert "PLACA_YA_DENTRO" in double_entry.json()["detail"]
+    assert double_entry.json()["detail"]["codigo"] == "PLACA_YA_DENTRO"
 
     cobro = db_session.get(Cobro, UUID(first.json()["cobro_id"]))
     assert cobro is not None
@@ -1086,7 +1097,7 @@ def test_exit_without_prior_entry_is_rejected_with_409(
         json={"placa": "NOE123", "carril_id": str(exit_lane.id)},
     )
     assert response.status_code == 409
-    assert "PLACA_NO_ESTA_DENTRO" in response.json()["detail"]
+    assert response.json()["detail"]["codigo"] == "PLACA_NO_ESTA_DENTRO"
 
 
 def test_real_occupancy_excludes_exited_and_rejected_entries(
@@ -1110,7 +1121,7 @@ def test_real_occupancy_excludes_exited_and_rejected_entries(
         datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE),
     )
     assert moto_rejected.status_code == 409
-    assert "SIN_CUPOS_CONFIGURADOS" in moto_rejected.json()["detail"]
+    assert moto_rejected.json()["detail"]["codigo"] == "SIN_CUPOS_CONFIGURADOS"
 
     # La moto rechazada no suma ocupacion; entran 2 carros hasta llenar (2/2)
     c1 = _entry(
@@ -1153,7 +1164,7 @@ def test_real_occupancy_excludes_exited_and_rejected_entries(
         datetime(2026, 3, 10, 8, 15, tzinfo=LOCAL_ZONE),
     )
     assert full.status_code == 409
-    assert "CUPO_LLENO" in full.json()["detail"]
+    assert full.json()["detail"]["codigo"] == "CUPO_LLENO"
 
     # Sale CAR001 -> libera un cupo real y puede entrar CAR003
     db_session.add(

@@ -95,6 +95,29 @@ describe("ApiClient", () => {
     });
   });
 
+  it("exposes codigo and mensaje from structured FastAPI error details", async () => {
+    const client = new ApiClient({
+      fetchImpl: vi.fn().mockResolvedValue(
+        response(
+          {
+            detail: {
+              codigo: "CUPO_LLENO",
+              mensaje: "No hay cupos disponibles para CARRO.",
+            },
+          },
+          409,
+        ),
+      ),
+    });
+
+    await expect(client.post("/accesos/entrada", {})).rejects.toMatchObject({
+      status: 409,
+      codigo: "CUPO_LLENO",
+      mensaje: "No hay cupos disponibles para CARRO.",
+      message: "No hay cupos disponibles para CARRO.",
+    });
+  });
+
   it("does not expose server details for 500 responses", async () => {
     const client = new ApiClient({
       fetchImpl: vi
