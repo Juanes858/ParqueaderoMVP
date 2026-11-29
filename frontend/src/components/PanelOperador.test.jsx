@@ -35,6 +35,29 @@ vi.mock("../api/tariffService.js", () => ({
   listOperatorTariffs: vi.fn().mockResolvedValue([]),
 }));
 
+const carriles = [
+  {
+    id: "carril-entrada",
+    sede_id: "sede-1",
+    sede_nombre: "Sede Principal",
+    sentido: "ENTRADA",
+  },
+  {
+    id: "carril-salida",
+    sede_id: "sede-1",
+    sede_nombre: "Sede Principal",
+    sentido: "SALIDA",
+  },
+];
+
+function jsonResponse(data, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => data,
+  };
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -299,7 +322,7 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "El servidor encontró un error",
+    "Error interno del servidor",
   );
   expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
 });
