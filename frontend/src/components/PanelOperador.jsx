@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
+import { registerEntryByImage } from "../api/accessService.js";
 import { listCarriles } from "../api/carrilService.js";
-import { apiClient } from "../api/client.js";
-import { listPendingPayments } from "../api/paymentService.js";
+import { getAccessToken } from "../auth/tokenStore.js";
+import Alert from "./Alert.jsx";
 import { EstadoBadge } from "./EstadoBadge.jsx";
+import { IconUpload } from "./Icons.jsx";
 import { PanelBarrera } from "./PanelBarrera.jsx";
 
+function normalizarPlaca(placa) {
+  return (placa || "").trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
 function clasificarTipoVehiculo(placa) {
-  const limpia = (placa || "").trim().toUpperCase();
+  const limpia = normalizarPlaca(placa);
   if (/^[A-Z]{3}\d{3}$/.test(limpia)) return "Automóvil (CARRO)";
   if (/^[A-Z]{3}\d{2}[A-Z]$/.test(limpia)) return "Motocicleta (MOTO)";
   return "Sin clasificar";
@@ -23,17 +29,12 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
   const [carriles, setCarriles] = useState([]);
   const [carrilEntradaId, setCarrilEntradaId] = useState("");
   const [carrilSalidaId, setCarrilSalidaId] = useState("");
-  const [cargandoCarriles, setCargandoCarriles] = useState(Boolean(accessToken));
   const [errorCarriles, setErrorCarriles] = useState("");
-  const [cobrosPendientes, setCobrosPendientes] = useState([]);
-  const [cargandoCobros, setCargandoCobros] = useState(Boolean(accessToken));
-  const [errorCobros, setErrorCobros] = useState("");
-  const [cobroSeleccionadoId, setCobroSeleccionadoId] = useState(
-    estadoInicial?.cobroId || "",
-  );
+  const [cargandoCarriles, setCargandoCarriles] = useState(Boolean(accessToken));
   const [placaInput, setPlacaInput] = useState("");
   const [confianzaInput, setConfianzaInput] = useState("0.98");
   const [referenciaPago, setReferenciaPago] = useState("");
+  const [imagenEntrada, setImagenEntrada] = useState(null);
   const [cargando, setCargando] = useState(false);
   const [errorApi, setErrorApi] = useState("");
   const [mostrarManual, setMostrarManual] = useState(
@@ -46,138 +47,128 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
       placa: "---",
       confianza: null,
       tipoVehiculo: "---",
+      tipoMovimiento: null,
       valorPagar: 0,
       cobroId: null,
       barreraAbierta: false,
       motivoBarrera: "Esperando lectura de vehículo en el carril.",
     },
   );
-
-  const cargarCarriles = useCallback(async (tokenAcceso) => {
-    setCargandoCarriles(true);
-    setErrorCarriles("");
-    try {
-      const resultado = await listCarriles(tokenAcceso);
-      if (!Array.isArray(resultado)) {
-        throw new Error("La API devolvió un catálogo de carriles inválido.");
-      }
-      setCarriles(resultado);
-      setCarrilEntradaId((seleccionActual) =>
-        resultado.some(
-          (carril) =>
-            carril.id === seleccionActual && carril.sentido === "ENTRADA",
-        )
-          ? seleccionActual
-          : (resultado.find((carril) => carril.sentido === "ENTRADA")?.id ?? ""),
-      );
-      setCarrilSalidaId((seleccionActual) =>
-        resultado.some(
-          (carril) =>
-            carril.id === seleccionActual && carril.sentido === "SALIDA",
-        )
-          ? seleccionActual
-          : (resultado.find((carril) => carril.sentido === "SALIDA")?.id ?? ""),
-      );
-    } catch (error) {
-      setCarriles([]);
-      setErrorCarriles(
-        error.message || "No fue posible consultar los carriles configurados.",
-      );
-    } finally {
-      setCargandoCarriles(false);
-    }
-  }, []);
-
-  const cargarCobrosPendientes = useCallback(async (tokenAcceso) => {
-    setCargandoCobros(true);
-    setErrorCobros("");
-    try {
-      const resultado = await listPendingPayments(tokenAcceso);
-      if (!Array.isArray(resultado)) {
-        throw new Error("La API devolvió una lista de cobros inválida.");
-      }
-      setCobrosPendientes(resultado);
-      setCobroSeleccionadoId((seleccionActual) =>
-        resultado.some((cobro) => cobro.cobro_id === seleccionActual)
-          ? seleccionActual
-          : (resultado[0]?.cobro_id ?? ""),
-      );
-    } catch (error) {
-      setCobrosPendientes([]);
-      setErrorCobros(
-        error.message || "No fue posible consultar los cobros pendientes.",
-      );
-    } finally {
-      setCargandoCobros(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (accessToken) {
-      void cargarCarriles(accessToken);
-      void cargarCobrosPendientes(accessToken);
-    }
-  }, [accessToken, cargarCarriles, cargarCobrosPendientes]);
-
   const carrilesEntrada = carriles.filter(
-    (carril) => carril.sentido === "ENTRADA",
+    (carril) =>
+      carril.sentido === "ENTRADA" &&
+      carriles.some(
+        (posibleSalida) =>
+          posibleSalida.sentido === "SALIDA" &&
+          posibleSalida.sede_id === carril.sede_id,
+      ),
   );
-  const carrilEntrada =
-    carrilesEntrada.find((carril) => carril.id === carrilEntradaId) ?? null;
+  const carrilEntradaSeleccionado = carriles.find(
+    (carril) => carril.id === carrilEntradaId,
+  );
   const carrilesSalida = carriles.filter(
     (carril) =>
       carril.sentido === "SALIDA" &&
-      (!carrilEntrada || carril.sede_id === carrilEntrada.sede_id),
+      carril.sede_id === carrilEntradaSeleccionado?.sede_id,
   );
-  const carrilSalida =
-    carrilesSalida.find((carril) => carril.id === carrilSalidaId) ?? null;
-  const carrilesConfigurados = carrilEntrada !== null && carrilSalida !== null;
-  const cobroSeleccionado =
-    cobrosPendientes.find(
-      (cobro) => cobro.cobro_id === cobroSeleccionadoId,
-    ) ?? null;
-  const valorCobroSeleccionado = Number(
-    cobroSeleccionado?.valor ?? operacion.valorPagar,
-  );
-  const errorConfiguracionCarriles =
-    !cargandoCarriles && !errorCarriles && (token.trim() || accessToken)
-      ? !carrilEntrada
-        ? "No hay un carril de entrada disponible para operar."
-        : carrilesSalida.length === 0
-          ? "No hay un carril de salida en la sede seleccionada."
-        : !carrilSalida
-          ? "Selecciona un carril de salida de la misma sede."
-          : ""
-      : "";
+
+  useEffect(() => {
+    const tokenCarriles = (accessToken || token).trim();
+    if (!tokenCarriles) {
+      setCargandoCarriles(false);
+      setCarriles([]);
+      setCarrilEntradaId("");
+      setCarrilSalidaId("");
+      setErrorCarriles("");
+      return undefined;
+    }
+
+    let active = true;
+    setCargandoCarriles(true);
+    setCarriles([]);
+    setCarrilEntradaId("");
+    setCarrilSalidaId("");
+    setErrorCarriles("");
+    const timeoutId = setTimeout(() => {
+      listCarriles(tokenCarriles)
+        .then((resultado) => {
+          if (!active) return;
+          if (!Array.isArray(resultado)) {
+            throw new Error("La API devolvió un listado de carriles inválido.");
+          }
+          setCarriles(resultado);
+          const entradaConSalida = resultado.find(
+            (carril) =>
+              carril.sentido === "ENTRADA" &&
+              resultado.some(
+                (posibleSalida) =>
+                  posibleSalida.sentido === "SALIDA" &&
+                  posibleSalida.sede_id === carril.sede_id,
+              ),
+          );
+          if (!entradaConSalida) {
+            setErrorCarriles(
+              "La base de datos no tiene configurado un par de carriles de entrada y salida para la misma sede.",
+            );
+            return;
+          }
+          setCarrilEntradaId(entradaConSalida.id);
+          setCarrilSalidaId(
+            resultado.find(
+              (carril) =>
+                carril.sentido === "SALIDA" &&
+                carril.sede_id === entradaConSalida.sede_id,
+            ).id,
+          );
+        })
+        .catch((error) => {
+          if (active) {
+            setErrorCarriles(
+              error.message ||
+                "No fue posible consultar los carriles de la base de datos.",
+            );
+          }
+        })
+        .finally(() => {
+          if (active) setCargandoCarriles(false);
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timeoutId);
+    };
+  }, [accessToken, token]);
 
   async function llamarApi(url, body) {
     setCargando(true);
     setErrorApi("");
     try {
-      const headers = {};
-      if (token.trim()) {
-        headers.Authorization = `Bearer ${token.trim()}`;
+      const headers = { "Content-Type": "application/json" };
+      const tokenActivo = (accessToken || token).trim();
+      if (tokenActivo) {
+        headers.Authorization = `Bearer ${tokenActivo}`;
       }
-      return await apiClient.post(url, body, { headers });
+      const resp = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const detalle =
+          typeof data.detail === "string"
+            ? data.detail
+            : Array.isArray(data.detail)
+              ? data.detail.map((item) => item?.msg).filter(Boolean).join("; ")
+              : `Error ${resp.status} al comunicarse con la API.`;
+        throw new Error(detalle || `Error ${resp.status} al comunicarse con la API.`);
+      }
+      return { data, error: null };
     } catch (err) {
-      setErrorApi(err.message || "Error inesperado de conexión con la API.");
-      if (
-        url === "/accesos/entrada/simulada" &&
-        err.status === 422 &&
-        String(err.detail).includes("CONFIANZA_LPR_INSUFICIENTE")
-      ) {
-        setMostrarManual(true);
-        setOperacion((prev) => ({
-          ...prev,
-          estado: "BAJA_CONFIANZA",
-          placa: placaInput.trim().toUpperCase() || prev.placa,
-          confianza: Number(body.confianza_lpr),
-          barreraAbierta: false,
-          motivoBarrera:
-            "Lectura con baja confianza. Se requiere validación manual del operador.",
-        }));
-      }
-      return null;
+      const mensaje = err.message || "Error inesperado de conexión con la API.";
+      setErrorApi(mensaje);
+      return { data: null, error: mensaje };
     } finally {
       setCargando(false);
     }
@@ -185,30 +176,54 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
 
   async function manejarEntradaSimulada(e) {
     e.preventDefault();
-    if (!carrilEntrada) {
-      setErrorApi("Selecciona o carga un carril de entrada antes de operar.");
+    if (!carrilEntradaId) {
+      setErrorApi("No hay un carril de entrada disponible en la base de datos.");
       return;
     }
+    const placaLimpia = normalizarPlaca(placaInput);
     const confianza = Number(confianzaInput);
-    const data = await llamarApi("/accesos/entrada/simulada", {
-      carril_id: carrilEntrada.id,
-      placa: placaInput.trim().toUpperCase() || null,
+    const { data, error } = await llamarApi("/accesos/entrada/simulada", {
+      carril_id: carrilEntradaId,
+      placa: placaLimpia || null,
       confianza_lpr: Number.isNaN(confianza) ? null : confianza,
     });
 
     if (!data) {
+      if (String(error).includes("LLENO")) {
+        setOperacion((prev) => ({
+          ...prev,
+          estado: "LLENO",
+          placa: placaLimpia || prev.placa,
+          barreraAbierta: false,
+          motivoBarrera: error,
+        }));
+      } else if (
+        String(error).includes("CONFIANZA_LPR_INSUFICIENTE") ||
+        confianza < 0.85
+      ) {
+        setMostrarManual(true);
+        setOperacion((prev) => ({
+          ...prev,
+          estado: "BAJA_CONFIANZA",
+          placa: placaLimpia || prev.placa,
+          confianza,
+          barreraAbierta: false,
+          motivoBarrera:
+            "Lectura con baja confianza. Se requiere validación manual del operador.",
+        }));
+      }
       return;
     }
 
-    const tieneCobroPendiente =
-      Boolean(data.cobro_id) && Number(data.valor || 0) > 0;
+    const tieneCobroPendiente = data.cobro_creado && Number(data.valor || 0) > 0;
     setMostrarManual(false);
-    setCobroSeleccionadoId(data.cobro_id || "");
+    setPlacaInput(data.placa);
     setOperacion({
       estado: tieneCobroPendiente ? "COBRO_PENDIENTE" : "BARRERA_ABIERTA",
       placa: data.placa,
       confianza,
       tipoVehiculo: clasificarTipoVehiculo(data.placa),
+      tipoMovimiento: "ENTRADA",
       valorPagar: Number(data.valor || 0),
       cobroId: data.cobro_id,
       barreraAbierta: true,
@@ -216,139 +231,361 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
         ? `Ingreso autorizado para ${data.placa} con pase vigente.`
         : `Ingreso registrado (${data.franja}).`,
     });
-    void cargarCobrosPendientes(token);
+  }
+
+  async function manejarCargaImagen(imagen = imagenEntrada) {
+    if (!carrilEntradaId) {
+      setErrorApi("No hay un carril de entrada disponible en la base de datos.");
+      return;
+    }
+    if (!imagen) {
+      setErrorApi("Selecciona una imagen de placa.");
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("imagen", imagen);
+    formData.append("carril_id", carrilEntradaId);
+    if (carrilSalidaId) {
+      formData.append("carril_salida_id", carrilSalidaId);
+    }
+
+    const tokenActivo = (accessToken || token).trim();
+    const requestOptions =
+      tokenActivo && !getAccessToken()
+        ? { headers: { Authorization: `Bearer ${tokenActivo}` } }
+        : undefined;
+
+    setCargando(true);
+    setErrorApi("");
+    try {
+      const data = requestOptions
+        ? await registerEntryByImage(formData, requestOptions)
+        : await registerEntryByImage(formData);
+      setMostrarManual(false);
+      setPlacaInput(data.placa);
+      if (data.tipo_movimiento === "SALIDA") {
+        const barreraAbierta = Boolean(data.barrera_abre);
+        setOperacion({
+          estado: barreraAbierta ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
+          placa: data.placa,
+          confianza: Number(data.confianza_lpr),
+          tipoVehiculo: clasificarTipoVehiculo(data.placa),
+          tipoMovimiento: "SALIDA",
+          valorPagar: barreraAbierta ? 0 : Number(data.valor || 0),
+          cobroId: barreraAbierta ? null : (data.cobro_id ?? null),
+          barreraAbierta,
+          motivoBarrera:
+            data.motivo ||
+            (barreraAbierta
+              ? `Salida detectada y autorizada para ${data.placa}.`
+              : `Salida detectada para ${data.placa} con cobro pendiente.`),
+        });
+        return;
+      }
+
+      setOperacion({
+        estado:
+          data.cobro_creado && Number(data.valor || 0) > 0
+            ? "COBRO_PENDIENTE"
+            : "BARRERA_ABIERTA",
+        placa: data.placa,
+        confianza: Number(data.confianza_lpr),
+        tipoVehiculo: clasificarTipoVehiculo(data.placa),
+        tipoMovimiento: "ENTRADA",
+        valorPagar: Number(data.valor || 0),
+        cobroId: data.cobro_id,
+        barreraAbierta: true,
+        motivoBarrera:
+          data.motivo || `Ingreso registrado por imagen (${data.franja}).`,
+      });
+    } catch (err) {
+      setErrorApi(err.message || "No fue posible cargar la imagen.");
+      const detalle = String(err.detail || err.message || "");
+      if (err.status === 409 && detalle.includes("LLENO")) {
+        setOperacion((prev) => ({
+          ...prev,
+          estado: "LLENO",
+          barreraAbierta: false,
+          motivoBarrera: err.message || detalle,
+        }));
+      } else if (
+        err.status === 422 &&
+        detalle.includes("CONFIANZA_LPR_INSUFICIENTE")
+      ) {
+        const coincidencia = imagen.name.match(
+          /^([A-Za-z0-9 -]+)_([0-9]+(?:\.[0-9]+)?)\.[A-Za-z0-9]+$/,
+        );
+        const placaExtraida = normalizarPlaca(coincidencia?.[1]);
+        setPlacaInput(placaExtraida);
+        setMostrarManual(true);
+        setOperacion((prev) => ({
+          ...prev,
+          estado: "BAJA_CONFIANZA",
+          placa: placaExtraida || prev.placa,
+          confianza: Number(coincidencia?.[2] ?? prev.confianza),
+          barreraAbierta: false,
+          motivoBarrera:
+            "Lectura con baja confianza. Se requiere validación manual del operador.",
+        }));
+      }
+    } finally {
+      setCargando(false);
+    }
+  }
+
+  function manejarSeleccionImagen(event) {
+    const imagen = event.target.files?.[0] ?? null;
+    event.target.value = "";
+    if (!imagen) return;
+    setImagenEntrada(imagen);
+    void manejarCargaImagen(imagen);
   }
 
   async function manejarLecturaManual(e) {
     e.preventDefault();
-    if (!carrilEntrada) {
-      setErrorApi("Selecciona o carga un carril de entrada antes de operar.");
+    if (!carrilEntradaId) {
+      setErrorApi("No hay un carril de entrada disponible en la base de datos.");
       return;
     }
-    const placaLimpia = placaInput.trim().toUpperCase();
-    const data = await llamarApi("/accesos/entrada", {
+    const placaLimpia = normalizarPlaca(placaInput);
+    if (!placaLimpia) {
+      setErrorApi("Ingresa una placa válida para confirmar la lectura manual.");
+      return;
+    }
+    const { data, error } = await llamarApi("/accesos/entrada", {
       evento_id: crypto.randomUUID(),
       placa: placaLimpia,
-      carril_id: carrilEntrada.id,
+      carril_id: carrilEntradaId,
       ocurrido_en: new Date().toISOString(),
       confianza_lpr: 1.0,
       lectura_manual: true,
     });
-    if (!data) return;
+    if (!data) {
+      if (String(error).includes("LLENO")) {
+        setOperacion((prev) => ({
+          ...prev,
+          estado: "LLENO",
+          placa: placaLimpia,
+          barreraAbierta: false,
+          motivoBarrera: error,
+        }));
+      }
+      return;
+    }
 
     setMostrarManual(false);
-    setCobroSeleccionadoId(data.cobro_id || "");
+    setPlacaInput(data.placa);
     setOperacion({
-      estado:
-        data.cobro_id && Number(data.valor || 0) > 0
-          ? "COBRO_PENDIENTE"
-          : "BARRERA_ABIERTA",
+      estado: data.cobro_creado ? "COBRO_PENDIENTE" : "BARRERA_ABIERTA",
       placa: data.placa,
       confianza: 1.0,
       tipoVehiculo: clasificarTipoVehiculo(data.placa),
+      tipoMovimiento: "ENTRADA",
       valorPagar: Number(data.valor || 0),
       cobroId: data.cobro_id,
       barreraAbierta: true,
       motivoBarrera: `Lectura manual confirmada para ${data.placa}.`,
     });
-    void cargarCobrosPendientes(token);
   }
 
   async function manejarSalida(e) {
     e.preventDefault();
-    if (!carrilSalida) {
-      setErrorApi("Selecciona un carril de salida de la sede antes de operar.");
+    if (!carrilSalidaId) {
+      setErrorApi("No hay un carril de salida disponible en la base de datos.");
       return;
     }
-    const placaLimpia = placaInput.trim().toUpperCase() || operacion.placa;
-    const data = await llamarApi("/accesos/salida", {
+    const placaLimpia =
+      normalizarPlaca(placaInput) ||
+      (operacion.placa !== "---" ? normalizarPlaca(operacion.placa) : "");
+    if (!placaLimpia) {
+      setErrorApi("Ingresa o detecta una placa válida para validar la salida.");
+      return;
+    }
+    const { data } = await llamarApi("/accesos/salida", {
       placa: placaLimpia,
-      carril_id: carrilSalida.id,
+      carril_id: carrilSalidaId,
     });
     if (!data) return;
 
-    const cobroPendiente = cobrosPendientes.find(
-      (cobro) => cobro.placa === data.placa,
-    );
-    if (!data.barrera_abre && cobroPendiente) {
-      setCobroSeleccionadoId(cobroPendiente.cobro_id);
-    }
+    const barreraAbierta = Boolean(data.barrera_abre);
+    setMostrarManual(false);
+    setPlacaInput(data.placa);
     setOperacion((prev) => ({
       ...prev,
-      estado: data.barrera_abre ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
+      estado: barreraAbierta ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
       placa: data.placa,
       tipoVehiculo: clasificarTipoVehiculo(data.placa),
-      cobroId: cobroPendiente?.cobro_id ?? prev.cobroId,
-      valorPagar: Number(cobroPendiente?.valor ?? prev.valorPagar),
-      barreraAbierta: data.barrera_abre,
+      tipoMovimiento: "SALIDA",
+      valorPagar: barreraAbierta
+        ? 0
+        : data.valor !== undefined && data.valor !== null
+          ? Number(data.valor)
+          : prev.valorPagar,
+      cobroId: barreraAbierta ? null : (data.cobro_id ?? prev.cobroId),
+      barreraAbierta,
       motivoBarrera: data.motivo,
     }));
   }
 
+  function seleccionarCarrilEntrada(id) {
+    setCarrilEntradaId(id);
+    const entrada = carriles.find((carril) => carril.id === id);
+    const salida = carriles.find(
+      (carril) =>
+        carril.sentido === "SALIDA" && carril.sede_id === entrada?.sede_id,
+    );
+    setCarrilSalidaId(salida?.id ?? "");
+  }
+
   async function manejarPagoEfectivo(e) {
     e.preventDefault();
-    if (!cobroSeleccionadoId) {
-      setErrorApi("Selecciona un cobro pendiente para registrar el pago.");
+    if (!operacion.cobroId) {
+      setErrorApi("No hay un cobro pendiente asociado para registrar pago.");
       return;
     }
-    const data = await llamarApi("/pagos/efectivo", {
-      cobro_id: cobroSeleccionadoId,
+    const { data } = await llamarApi("/pagos/efectivo", {
+      cobro_id: operacion.cobroId,
       referencia_pago: referenciaPago.trim() || `EF-${Date.now()}`,
     });
     if (!data) return;
 
-    const cobroPagado = cobrosPendientes.find(
-      (cobro) => cobro.cobro_id === cobroSeleccionadoId,
-    );
     setOperacion((prev) => ({
       ...prev,
       estado: "PAGADO",
-      placa: cobroPagado?.placa ?? prev.placa,
-      cobroId: null,
       valorPagar: Number(data.valor_pagado || prev.valorPagar),
       barreraAbierta: true,
       motivoBarrera: `Pago en efectivo confirmado (${data.referencia_pago}). Salida autorizada.`,
     }));
-    setCobrosPendientes((actuales) =>
-      actuales.filter((cobro) => cobro.cobro_id !== cobroSeleccionadoId),
-    );
-    setCobroSeleccionadoId("");
     setReferenciaPago("");
   }
 
+  const confianzaAlta =
+    operacion.confianza !== null && operacion.confianza >= 0.85;
+
   return (
     <div className="operador-layout">
-      <div className="panel-header">
+      <div className="page-heading">
         <div>
-          <span className="eyebrow">OPERACIÓN EN VIVO</span>
+          <span className="eyebrow eyebrow-accent">OPERACIÓN EN VIVO</span>
           <h1>Panel del carril</h1>
+          <p className="muted">
+            Lectura automática de placas, validación directa y control de caja.
+          </p>
         </div>
         <EstadoBadge estado={operacion.estado} />
       </div>
 
       {errorApi && (
-        <div className="alerta-error" role="alert">
+        <Alert variant="error">
           <strong>Error de operación:</strong> {errorApi}
-        </div>
+        </Alert>
       )}
 
       {operacion.estado === "LLENO" && (
-        <div className="alerta-lleno" role="alert">
+        <Alert variant="error">
           <strong>LLENO:</strong> No se permiten nuevos ingresos. Las salidas
           continúan habilitadas.
-        </div>
+        </Alert>
       )}
 
-      <div className="grid-principal">
-        <section className="card lectura-card" aria-label="Última lectura">
-          <span className="eyebrow">ÚLTIMA LECTURA</span>
+      {mostrarManual && (
+        <section
+          className="surface-card card-manual"
+          aria-label="Validación manual"
+        >
+          <Alert variant="warning">
+            <strong>Lectura con baja confianza:</strong> Verifica la placa física
+            del vehículo antes de confirmar.
+          </Alert>
+          <div className="manual-split">
+            <div className="manual-preview-box">
+              <span className="eyebrow">LECTURA CAPTURADA</span>
+              <div className="placa-display tabular-nums">
+                {operacion.placa}
+              </div>
+              <div className="manual-meta-row">
+                <span className="muted">Confianza detectada</span>
+                <strong className="tabular-nums">
+                  {operacion.confianza !== null
+                    ? `${(operacion.confianza * 100).toFixed(1)} %`
+                    : "-- %"}
+                </strong>
+              </div>
+            </div>
+            <form onSubmit={manejarLecturaManual} className="form-stack">
+              <div className="surface-card-header" style={{ marginBottom: 0 }}>
+                <div>
+                  <h3>Confirmación de placa</h3>
+                  <p className="muted">
+                    Corrige o confirma los caracteres visibles en el carril.
+                  </p>
+                </div>
+              </div>
+              <label>
+                Placa corregida
+                <input
+                  type="text"
+                  value={placaInput}
+                  onChange={(e) => setPlacaInput(e.target.value)}
+                  placeholder="ABC123"
+                  required
+                />
+              </label>
+              <div className="btn-group">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => setMostrarManual(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={cargando}
+                >
+                  Confirmar placa manual
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+      )}
+
+      <div className="operator-hero-grid">
+        <section
+          className="surface-card lectura-card"
+          aria-label="Última lectura"
+        >
+          <div className="lectura-header-row">
+            <span className="eyebrow">ÚLTIMA LECTURA</span>
+            <span className="muted" style={{ fontSize: "0.78rem" }}>
+              {operacion.tipoMovimiento === "SALIDA"
+                ? "Salida detectada"
+                : operacion.tipoMovimiento === "ENTRADA"
+                  ? "Entrada registrada"
+                  : operacion.cobroId
+                    ? "Cobro generado"
+                    : "Monitoreo activo"}
+            </span>
+          </div>
           <div className="lectura-top">
-            <div className="placa-display" data-testid="placa-leida">
+            <div className="placa-display tabular-nums" data-testid="placa-leida">
               {operacion.placa}
             </div>
             <div className="confianza-box">
               <span className="eyebrow">CONFIANZA OCR</span>
-              <strong data-testid="confianza-ocr">
+              <strong
+                className={`confianza-value tabular-nums ${
+                  operacion.confianza === null
+                    ? ""
+                    : confianzaAlta
+                      ? "is-high"
+                      : "is-low"
+                }`}
+                data-testid="confianza-ocr"
+              >
                 {operacion.confianza !== null
                   ? `${(operacion.confianza * 100).toFixed(1)} %`
                   : "-- %"}
@@ -357,294 +594,191 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
           </div>
 
           <div className="lectura-detalles">
-            <div>
+            <div className="lectura-metric">
               <span className="eyebrow">TIPO DE VEHÍCULO</span>
               <p data-testid="tipo-vehiculo">{operacion.tipoVehiculo}</p>
             </div>
-            <div>
+            <div className="lectura-metric">
+              <span className="eyebrow">ESTADO DE COBRO</span>
+              <p>{operacion.cobroId ? "Pendiente" : "Sin cobro activo"}</p>
+            </div>
+            <div className="lectura-metric">
               <span className="eyebrow">VALOR A PAGAR</span>
-              <p className="valor-cop" data-testid="valor-pagar">
+              <p className="valor-cop tabular-nums" data-testid="valor-pagar">
                 {formatearCOP(operacion.valorPagar)}
               </p>
             </div>
           </div>
         </section>
 
-        <PanelBarrera
-          abierta={operacion.barreraAbierta}
-          motivo={operacion.motivoBarrera}
-        />
-      </div>
+        <div className="operator-right-stack">
+          <PanelBarrera
+            abierta={operacion.barreraAbierta}
+            motivo={operacion.motivoBarrera}
+          />
 
-      <div className="grid-acciones">
-        <section className="card">
-          <span className="eyebrow">CONTROL DE CARRIL</span>
-          <form onSubmit={manejarEntradaSimulada} className="form-stack">
-            {!accessToken && (
-              <>
-                <label>
-                  Token operador (Bearer)
-                  <input
-                    type="password"
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                    placeholder="Pega tu JWT de operador"
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    void cargarCarriles(token);
-                    void cargarCobrosPendientes(token);
-                  }}
-                  disabled={cargandoCarriles || cargandoCobros || !token.trim()}
-                >
-                  Cargar datos de operación
-                </button>
-              </>
-            )}
-            {cargandoCarriles && (
-              <p role="status">Consultando carriles configurados...</p>
-            )}
-            {errorCarriles && (
-              <div className="alerta-error" role="alert">
-                {errorCarriles}
+          <section className="surface-card">
+            <div className="surface-card-header" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <span className="eyebrow">CAJA · PAGO EN EFECTIVO</span>
+                <h3>Liquidación de salida</h3>
               </div>
-            )}
-            {errorConfiguracionCarriles && (
-              <div className="alerta-error" role="alert">
-                {errorConfiguracionCarriles}
-              </div>
-            )}
-            <div className="form-row">
-              <label>
-                Carril de entrada
-                <select
-                  aria-label="Carril de entrada"
-                  disabled={cargandoCarriles || carrilesEntrada.length === 0}
-                  onChange={(event) => {
-                    const selectedId = event.target.value;
-                    const selectedLane = carrilesEntrada.find(
-                      (carril) => carril.id === selectedId,
-                    );
-                    setCarrilEntradaId(selectedId);
-                    setCarrilSalidaId((current) => {
-                      const compatibleLanes = carriles.filter(
-                        (carril) =>
-                          carril.sentido === "SALIDA" &&
-                          carril.sede_id === selectedLane?.sede_id,
-                      );
-                      return compatibleLanes.some(
-                        (carril) => carril.id === current,
-                      )
-                        ? current
-                        : (compatibleLanes[0]?.id ?? "");
-                    });
-                  }}
-                  value={carrilEntradaId}
-                >
-                  {carrilesEntrada.length === 0 && (
-                    <option value="">No hay carriles de entrada</option>
-                  )}
-                  {carrilesEntrada.map((carril) => (
-                    <option key={carril.id} value={carril.id}>
-                      {carril.sede_nombre} · {carril.id.slice(0, 8)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Carril de salida
-                <select
-                  aria-label="Carril de salida"
-                  disabled={cargandoCarriles || carrilesSalida.length === 0}
-                  onChange={(event) => setCarrilSalidaId(event.target.value)}
-                  value={carrilSalidaId}
-                >
-                  {carrilesSalida.length === 0 && (
-                    <option value="">No hay carriles para esta sede</option>
-                  )}
-                  {carrilesSalida.map((carril) => (
-                    <option key={carril.id} value={carril.id}>
-                      {carril.sede_nombre} · {carril.id.slice(0, 8)}
-                    </option>
-                  ))}
-                </select>
-              </label>
             </div>
-            {carrilesConfigurados && (
-              <p className="muted" data-testid="carriles-configurados">
-                Ingreso: {carrilEntrada.sede_nombre} ·{" "}
-                {carrilEntrada.id.slice(0, 8)}. Salida:{" "}
-                {carrilSalida.sede_nombre} · {carrilSalida.id.slice(0, 8)}.
-              </p>
-            )}
-            <div className="form-row">
+            <div className="cash-total-banner">
+              <span className="cash-total-label">Total a cobrar</span>
+              <strong className="cash-total-amount tabular-nums">
+                {formatearCOP(operacion.valorPagar)}
+              </strong>
+            </div>
+            <form onSubmit={manejarPagoEfectivo} className="form-stack">
               <label>
-                Placa
+                Referencia de pago
                 <input
                   type="text"
-                  value={placaInput}
-                  onChange={(e) => setPlacaInput(e.target.value)}
-                  placeholder="ABC123"
+                  value={referenciaPago}
+                  onChange={(e) => setReferenciaPago(e.target.value)}
+                  placeholder="REC-001"
                 />
               </label>
-              <label>
-                Confianza LPR (0 a 1)
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  max="1"
-                  value={confianzaInput}
-                  onChange={(e) => setConfianzaInput(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className="btn-group">
               <button
                 type="submit"
-                className="btn-primary"
-                disabled={
-                  cargando ||
-                  cargandoCarriles ||
-                  cargandoCobros ||
-                  !carrilesConfigurados
-                }
+                className="button button-primary button-full"
+                disabled={cargando || !operacion.cobroId}
               >
-                Registrar ingreso
+                Confirmar pago en efectivo ({formatearCOP(operacion.valorPagar)})
               </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={
-                  cargando ||
-                  cargandoCarriles ||
-                  cargandoCobros ||
-                  !carrilSalida
-                }
-                onClick={manejarSalida}
-              >
-                Validar salida
-              </button>
-              <button
-                type="button"
-                className="btn-warning"
-                onClick={() => setMostrarManual((v) => !v)}
-              >
-                Validar placa manualmente
-              </button>
-            </div>
-          </form>
-        </section>
+            </form>
+          </section>
+        </div>
+      </div>
 
-        <section className="card">
-          <span className="eyebrow">CAJA · PAGO EN EFECTIVO</span>
-          {errorCobros && (
-            <div className="alerta-error" role="alert">
-              {errorCobros}
-            </div>
-          )}
-          {cargandoCobros && (
-            <p role="status">Consultando cobros pendientes...</p>
-          )}
-          <form onSubmit={manejarPagoEfectivo} className="form-stack">
+      <section className="surface-card">
+        <div className="surface-card-header">
+          <div>
+            <span className="eyebrow">CONTROL DE CARRIL</span>
+            <h3>Operación de entrada y salida</h3>
+          </div>
+        </div>
+        <form onSubmit={manejarEntradaSimulada} className="form-stack">
+          {!accessToken && (
             <label>
-              Cobro pendiente
+              Token operador (Bearer)
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Pega tu JWT de operador"
+              />
+            </label>
+          )}
+          {(errorCarriles || (!cargandoCarriles && carriles.length === 0)) && (
+            <Alert variant="error">
+              {errorCarriles || "No se encontraron carriles en la base de datos."}
+            </Alert>
+          )}
+          <div className="form-row">
+            <label>
+              Carril de entrada
               <select
-                aria-label="Cobro pendiente"
-                disabled={cargandoCobros}
-                onChange={(event) => {
-                  const selectedId = event.target.value;
-                  const selectedCharge = cobrosPendientes.find(
-                    (cobro) => cobro.cobro_id === selectedId,
-                  );
-                  setCobroSeleccionadoId(selectedId);
-                  if (selectedCharge) {
-                    setOperacion((previous) => ({
-                      ...previous,
-                      placa: selectedCharge.placa,
-                      cobroId: selectedId,
-                      valorPagar: Number(selectedCharge.valor),
-                    }));
-                  }
-                }}
-                value={cobroSeleccionadoId}
+                aria-label="Carril de entrada"
+                value={carrilEntradaId}
+                onChange={(event) =>
+                  seleccionarCarrilEntrada(event.target.value)
+                }
+                disabled={cargandoCarriles || !carrilesEntrada.length}
+                required
               >
-                <option value="">
-                  {cobrosPendientes.length
-                    ? "Selecciona un cobro"
-                    : "No hay cobros pendientes"}
-                </option>
-                {cobrosPendientes.map((cobro) => (
-                  <option key={cobro.cobro_id} value={cobro.cobro_id}>
-                    {cobro.placa} · {cobro.sede_nombre} ·{" "}
-                    {formatearCOP(cobro.valor)}
+                <option value="">Selecciona carril de entrada</option>
+                {carrilesEntrada.map((carril) => (
+                  <option key={carril.id} value={carril.id}>
+                    {carril.sede_nombre} · {carril.id.slice(0, 8)}
                   </option>
                 ))}
-                {cobroSeleccionadoId &&
-                  !cobroSeleccionado &&
-                  cobroSeleccionadoId === operacion.cobroId && (
-                    <option value={cobroSeleccionadoId}>
-                      Último ingreso · {operacion.placa}
-                    </option>
-                  )}
               </select>
             </label>
             <label>
-              Referencia de pago
+              Carril de salida
+              <select
+                aria-label="Carril de salida"
+                value={carrilSalidaId}
+                onChange={(event) => setCarrilSalidaId(event.target.value)}
+                disabled={cargandoCarriles || !carrilSalidaId}
+                required
+              >
+                <option value="">Selecciona carril de salida</option>
+                {carrilesSalida.map((carril) => (
+                  <option key={carril.id} value={carril.id}>
+                    {carril.sede_nombre} · {carril.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="image-upload-row">
+            <label className="image-upload-button">
+              <IconUpload />
+              <span>
+                {cargando ? "Procesando imagen..." : "Cargar imagen de placa"}
+              </span>
               <input
-                type="text"
-                value={referenciaPago}
-                onChange={(e) => setReferenciaPago(e.target.value)}
-                placeholder="REC-001"
+                type="file"
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                aria-label="Cargar imagen de placa"
+                onChange={manejarSeleccionImagen}
+                disabled={cargando || cargandoCarriles || !carrilEntradaId}
+                hidden
               />
             </label>
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={cargando || cargandoCobros || !cobroSeleccionadoId}
-            >
-              Confirmar pago en efectivo (
-              {formatearCOP(valorCobroSeleccionado)})
-            </button>
-          </form>
-        </section>
-      </div>
-
-      {mostrarManual && (
-        <section className="card card-manual" aria-label="Validación manual">
-          <div className="alerta-warning">
-            <strong>Lectura con baja confianza:</strong> Verifica la placa física
-            del vehículo antes de confirmar.
+            <span className="image-upload-hint">
+              {imagenEntrada?.name
+                ? `Imagen seleccionada: ${imagenEntrada.name}`
+                : "Se procesa automáticamente al seleccionar la imagen: registra entrada o valida salida si la placa ya está dentro."}
+            </span>
           </div>
-          <form onSubmit={manejarLecturaManual} className="form-row">
+
+          <span className="eyebrow divider-eyebrow">INGRESO Y SALIDA DIRECTA</span>
+          <div className="form-row">
             <label>
-              Placa corregida
+              Placa
               <input
                 type="text"
                 value={placaInput}
                 onChange={(e) => setPlacaInput(e.target.value)}
                 placeholder="ABC123"
-                required
               />
             </label>
+            <label>
+              Confianza LPR (0 a 1)
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="1"
+                value={confianzaInput}
+                onChange={(e) => setConfianzaInput(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="btn-group">
             <button
               type="submit"
-              className="btn-primary"
-              disabled={
-                cargando ||
-                cargandoCarriles ||
-                cargandoCobros ||
-                !carrilesConfigurados
-              }
+              className="button button-primary"
+              disabled={cargando || !carrilEntradaId}
             >
-              Confirmar placa manual
+              Registrar ingreso
             </button>
-          </form>
-        </section>
-      )}
+            <button
+              type="button"
+              className="button button-navy"
+              disabled={cargando || !carrilSalidaId}
+              onClick={manejarSalida}
+            >
+              Validar salida
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
   );
 }

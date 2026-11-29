@@ -1,34 +1,27 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { registerEntryByImage } from "../api/accessService.js";
+import { listCarriles } from "../api/carrilService.js";
 import { PanelOperador } from "./PanelOperador.jsx";
 
-const carriles = [
-  {
-    id: "carril-entrada",
-    sede_id: "sede-1",
-    sede_nombre: "Sede Principal",
-    sentido: "ENTRADA",
-  },
-  {
-    id: "carril-salida",
-    sede_id: "sede-1",
-    sede_nombre: "Sede Principal",
-    sentido: "SALIDA",
-  },
-];
-
-function jsonResponse(data, status = 200) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => data,
-  };
-}
+vi.mock("../api/accessService.js", () => ({
+  registerEntryByImage: vi.fn(),
+}));
+vi.mock("../api/carrilService.js", () => ({
+  listCarriles: vi.fn(),
+}));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
 it("muestra barrera abierta cuando un carro tiene cobro pagado", () => {
@@ -95,259 +88,283 @@ it("muestra el formulario de lectura manual ante baja confianza", () => {
   expect(screen.getByRole("button", { name: /Confirmar placa manual/i })).toBeInTheDocument();
 });
 
-it("muestra error de la API sin dejar la pantalla en blanco", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url) => {
-      if (url === "/carriles/") return jsonResponse(carriles);
-      if (url === "/pagos/pendientes") return jsonResponse([]);
-      return jsonResponse({ detail: "Error interno del servidor" }, 500);
-    }),
+it("carga los carriles desde la API y separa entrada de salida", async () => {
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-a-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-a",
+      sede_nombre: "Sede A",
+    },
+    {
+      id: "lane-out-a-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-a",
+      sede_nombre: "Sede A",
+    },
+    {
+      id: "lane-in-b-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-b",
+      sede_nombre: "Sede B",
+    },
+    {
+      id: "lane-out-b-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-b",
+      sede_nombre: "Sede B",
+    },
+  ]);
+  render(<PanelOperador accessToken="operator-token" />);
+
+  await waitFor(() => expect(listCarriles).toHaveBeenCalledWith("operator-token"));
+  expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+    "lane-in-a-12345678",
   );
-
-  render(<PanelOperador accessToken="test-token" />);
-  expect(await screen.findByTestId("carriles-configurados")).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
-
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "El servidor encontró un error",
+  expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+    "lane-out-a-12345678",
   );
-  expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
-});
-
-it("usa automáticamente el carril del sentido correspondiente", async () => {
-  const fetchMock = vi.fn(async (url) => {
-    if (url === "/carriles/") {
-      return jsonResponse(carriles);
-    }
-    if (url === "/pagos/pendientes") {
-      return jsonResponse([]);
-    }
-    if (url === "/accesos/entrada/simulada") {
-      return jsonResponse({
-        cobro_creado: false,
-        valor: 0,
-        placa: "ABC123",
-        cobro_id: null,
-        franja: "DIURNA",
-        pase_vigente: false,
-      });
-    }
-    if (url === "/accesos/salida") {
-      return jsonResponse({
-        barrera_abre: true,
-        placa: "ABC123",
-        motivo: "Salida autorizada.",
-      });
-    }
-    return jsonResponse({ detail: "No se esperaba esta solicitud." }, 500);
-  });
-  vi.stubGlobal("fetch", fetchMock);
-
-  render(<PanelOperador accessToken="test-token" />);
-  expect(await screen.findByTestId("carriles-configurados")).toHaveTextContent(
-    "Sede Principal",
-  );
-  fireEvent.change(screen.getByPlaceholderText("ABC123"), {
-    target: { value: "ABC123" },
-  });
-
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
-  await screen.findByText(/Ingreso registrado/i);
-
-  const entryCall = fetchMock.mock.calls.find(
-    ([url]) => url === "/accesos/entrada/simulada",
-  );
-  expect(JSON.parse(entryCall[1].body).carril_id).toBe("carril-entrada");
-  const catalogCall = fetchMock.mock.calls.find(([url]) => url === "/carriles/");
-  expect(catalogCall[1].headers.get("Authorization")).toBe("Bearer test-token");
-
-  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
-  await screen.findByText("Salida autorizada.");
-
-  const exitCall = fetchMock.mock.calls.find(
-    ([url]) => url === "/accesos/salida",
-  );
-  expect(JSON.parse(exitCall[1].body).carril_id).toBe("carril-salida");
-});
-
-it("bloquea la operación si la sede no tiene carril de salida", async () => {
-  const fetchMock = vi.fn(async (url) =>
-    url === "/carriles/" ? jsonResponse([carriles[0]]) : jsonResponse([]),
-  );
-  vi.stubGlobal("fetch", fetchMock);
-
-  render(<PanelOperador accessToken="test-token" />);
-
   expect(
-    await screen.findByText(/No hay un carril de salida en la sede seleccionada/i),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole("button", { name: /Registrar ingreso/i }),
-  ).toBeDisabled();
-  expect(
-    screen.getByRole("button", { name: /Validar salida/i }),
-  ).toBeDisabled();
-});
-
-it("permite elegir entre varios carriles y envía el seleccionado", async () => {
-  const multipleLanes = [
-    ...carriles,
-    { ...carriles[0], id: "carril-entrada-2" },
-    { ...carriles[1], id: "carril-salida-2" },
-  ];
-  const fetchMock = vi.fn(async (url) => {
-    if (url === "/carriles/") return jsonResponse(multipleLanes);
-    if (url === "/pagos/pendientes") return jsonResponse([]);
-    if (url === "/accesos/entrada/simulada") {
-      return jsonResponse({
-        cobro_creado: false,
-        valor: 0,
-        placa: "ABC123",
-        cobro_id: null,
-        franja: "DIURNA",
-        pase_vigente: false,
-      });
-    }
-    if (url === "/accesos/salida") {
-      return jsonResponse({
-        barrera_abre: true,
-        placa: "ABC123",
-        motivo: "Salida autorizada.",
-      });
-    }
-    return jsonResponse({ detail: "Solicitud inesperada" }, 500);
-  });
-  vi.stubGlobal("fetch", fetchMock);
-
-  render(<PanelOperador accessToken="test-token" />);
-  await screen.findByTestId("carriles-configurados");
+    screen.getByRole("combobox", { name: "Carril de salida" }).options,
+  ).toHaveLength(2);
   fireEvent.change(screen.getByRole("combobox", { name: "Carril de entrada" }), {
-    target: { value: "carril-entrada-2" },
+    target: { value: "lane-in-b-12345678" },
   });
-  fireEvent.change(screen.getByRole("combobox", { name: "Carril de salida" }), {
-    target: { value: "carril-salida-2" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
-
-  const entryCall = fetchMock.mock.calls.find(
-    ([url]) => url === "/accesos/entrada/simulada",
+  expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+    "lane-out-b-12345678",
   );
-  expect(JSON.parse(entryCall[1].body).carril_id).toBe("carril-entrada-2");
-  await screen.findByText(/Ingreso registrado/i);
-  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
-  await screen.findByText("Salida autorizada.");
-  const exitCall = fetchMock.mock.calls.find(
-    ([url]) => url === "/accesos/salida",
-  );
-  expect(JSON.parse(exitCall[1].body).carril_id).toBe("carril-salida-2");
 });
 
-it("usa el rechazo de confianza del servidor para ofrecer lectura manual", async () => {
-  const fetchMock = vi.fn(async (url) => {
-    if (url === "/carriles/") return jsonResponse(carriles);
-    if (url === "/pagos/pendientes") return jsonResponse([]);
-    return jsonResponse(
-      {
-        detail:
-          "CONFIANZA_LPR_INSUFICIENTE: La confianza no alcanza el umbral requerido.",
-      },
-      422,
-    );
+it("envía la imagen automáticamente al seleccionarla usando el carril de entrada", async () => {
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage.mockResolvedValue({
+    placa: "ABC123",
+    confianza_lpr: 0.92,
+    cobro_creado: true,
+    valor: "12000.00",
+    cobro_id: "charge-1",
+    franja: "DIURNA",
   });
-  vi.stubGlobal("fetch", fetchMock);
+  render(<PanelOperador accessToken="operator-token" />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
 
-  render(<PanelOperador accessToken="test-token" />);
-  await screen.findByTestId("carriles-configurados");
-  fireEvent.change(screen.getByLabelText(/Confianza LPR/i), {
-    target: { value: "0.9" },
+  const image = new File(["jpeg"], "ABC123_0.92.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: { files: [image] },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+
+  await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
+  const formData = registerEntryByImage.mock.calls[0][0];
+  expect(formData.get("imagen")).toBe(image);
+  expect(formData.get("carril_id")).toBe("lane-in-12345678");
+  expect(screen.queryByRole("button", { name: /Registrar por imagen/i })).toBeNull();
+  expect(await screen.findByTestId("placa-leida")).toHaveTextContent("ABC123");
+});
+
+it("abre lectura manual cuando la imagen tiene confianza baja", async () => {
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage.mockRejectedValue({
+    status: 422,
+    detail: "CONFIANZA_LPR_INSUFICIENTE: validar manualmente",
+    message: "La confianza de la lectura es baja.",
+  });
+  render(<PanelOperador accessToken="operator-token" />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["jpeg"], "ABC123_0.40.jpg", { type: "image/jpeg" })],
+    },
+  });
 
   expect(
     await screen.findByRole("button", { name: /Confirmar placa manual/i }),
   ).toBeInTheDocument();
-  expect(screen.getByTestId("confianza-ocr")).toHaveTextContent("90.0 %");
+  expect(screen.getByLabelText("Placa corregida")).toHaveValue("ABC123");
 });
 
-it("muestra para pago un cobro existente aunque no se haya creado en este ingreso", async () => {
-  const pendingCharge = {
-    cobro_id: "cobro-preexistente",
-    placa: "ABC123",
-    sede_id: "sede-1",
-    sede_nombre: "Sede Principal",
-    dia_operativo: "2026-03-10",
-    valor: "12000.00",
-  };
-  let pendingRequestCount = 0;
-  const fetchMock = vi.fn(async (url) => {
-    if (url === "/carriles/") return jsonResponse(carriles);
-    if (url === "/pagos/pendientes") {
-      pendingRequestCount += 1;
-      return jsonResponse(pendingRequestCount === 1 ? [] : [pendingCharge]);
-    }
-    if (url === "/accesos/entrada/simulada") {
-      return jsonResponse({
-        cobro_creado: false,
-        valor: "12000.00",
-        placa: "ABC123",
-        cobro_id: "cobro-preexistente",
-        franja: "DIURNA",
-        pase_vigente: false,
-      });
-    }
-    return jsonResponse({ detail: "Solicitud inesperada" }, 500);
-  });
-  vi.stubGlobal("fetch", fetchMock);
+it("muestra error de la API sin dejar la pantalla en blanco", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ detail: "Error interno del servidor" }),
+    }),
+  );
 
-  render(<PanelOperador accessToken="test-token" />);
-  await screen.findByTestId("carriles-configurados");
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  render(<PanelOperador accessToken="operator-token" />);
+  await waitFor(() => expect(listCarriles).toHaveBeenCalled());
+  fireEvent.change(screen.getByRole("combobox", { name: "Carril de entrada" }), {
+    target: { value: "lane-in-12345678" },
+  });
   fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
 
-  expect(await screen.findByTestId("estado-badge")).toHaveTextContent(
-    "Cobro pendiente",
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Error interno del servidor",
   );
+  expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
+});
+
+it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada", async () => {
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage
+    .mockResolvedValueOnce({
+      placa: "ABC123",
+      confianza_lpr: 0.92,
+      cobro_creado: true,
+      valor: "12000.00",
+      cobro_id: "charge-1",
+      franja: "DIURNA",
+      tipo_movimiento: "ENTRADA",
+      barrera_abre: true,
+    })
+    .mockResolvedValueOnce({
+      placa: "ABC123",
+      confianza_lpr: 0.92,
+      cobro_creado: false,
+      valor: "12000.00",
+      cobro_id: "charge-1",
+      tipo_movimiento: "SALIDA",
+      barrera_abre: false,
+      motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
+    });
+
+  render(<PanelOperador accessToken="operator-token" />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  const image = new File(["jpeg"], "ABC123_0.92.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: { files: [image] },
+  });
+  expect(await screen.findByText(/Entrada registrada/i)).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: { files: [image] },
+  });
+
+  expect(await screen.findByText(/Salida detectada/i)).toBeInTheDocument();
+  expect(screen.getByText(/✕ BARRERA CERRADA/i)).toBeInTheDocument();
+  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Cobro pendiente");
   expect(
     screen.getByRole("button", { name: /Confirmar pago en efectivo/i }),
   ).toBeEnabled();
 });
 
-it("recupera un cobro pendiente y permite pagarlo", async () => {
-  const pendingCharge = {
-    cobro_id: "cobro-recoverable",
-    placa: "ABC123",
-    sede_id: "sede-1",
-    sede_nombre: "Sede Principal",
-    dia_operativo: "2026-03-10",
-    valor: "12000.00",
-  };
-  const fetchMock = vi.fn(async (url) => {
-    if (url === "/carriles/") return jsonResponse(carriles);
-    if (url === "/pagos/pendientes") return jsonResponse([pendingCharge]);
-    if (url === "/pagos/efectivo") {
-      return jsonResponse({
-        valor_pagado: "12000.00",
-        referencia_pago: "EF-1",
-      });
-    }
-    return jsonResponse({ detail: "Solicitud inesperada" }, 500);
+it("elimina el botón redundante y normaliza la placa al registrar ingreso o salida directo", async () => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      placa: "ABC123",
+      carril_id: "lane-out-12345678",
+      barrera_abre: false,
+      motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
+      registrado_en: "2026-03-10T14:00:00Z",
+      cobro_id: "charge-99",
+      valor: "12000.00",
+    }),
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  render(<PanelOperador accessToken="test-token" />);
-  await screen.findByRole("option", {
-    name: /ABC123 · Sede Principal ·/,
-  });
-  fireEvent.click(
-    screen.getByRole("button", { name: /Confirmar pago en efectivo/i }),
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+
+  render(<PanelOperador accessToken="operator-token" />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
   );
 
-  const paymentCall = fetchMock.mock.calls.find(
-    ([url]) => url === "/pagos/efectivo",
-  );
-  expect(JSON.parse(paymentCall[1].body)).toMatchObject({
-    cobro_id: "cobro-recoverable",
+  expect(
+    screen.queryByRole("button", { name: /Validar placa manualmente/i }),
+  ).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "  abc-123  " },
   });
-  expect(await screen.findByTestId("estado-badge")).toHaveTextContent("Pagado");
+  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    placa: "ABC123",
+    carril_id: "lane-out-12345678",
+  });
+  expect(await screen.findByTestId("placa-leida")).toHaveTextContent("ABC123");
+  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Cobro pendiente");
+  expect(
+    screen.getByRole("button", { name: /Confirmar pago en efectivo/i }),
+  ).toBeEnabled();
 });
