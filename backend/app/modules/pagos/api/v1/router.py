@@ -5,10 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock, get_clock
 from app.core.database import get_db
+from app.modules.accesos.infrastructure.models import Sede
 from app.modules.auth.api.dependencies import requiere_rol
 from app.modules.auth.domain.entities import Rol
 from app.modules.cobros.domain.states import TransicionCobroInvalidaError

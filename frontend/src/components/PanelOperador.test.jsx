@@ -264,10 +264,10 @@ it("abre lectura manual cuando la imagen tiene confianza baja", async () => {
 it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue({
-      ok: false,
-      status: 500,
-      json: async () => ({ detail: "Error interno del servidor" }),
+    vi.fn(async (url) => {
+      if (url === "/carriles/") return jsonResponse(carriles);
+      if (url === "/pagos/pendientes") return jsonResponse([]);
+      return jsonResponse({ detail: "Error interno del servidor" }, 500);
     }),
   );
 
@@ -299,7 +299,7 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Error interno del servidor",
+    "El servidor encontró un error",
   );
   expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
 });
