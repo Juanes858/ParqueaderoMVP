@@ -1,9 +1,83 @@
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
+
+
+@dataclass(frozen=True)
+class ContextoEstadia:
+    """Datos requeridos para liquidar el valor de una estadía en parqueadero."""
+
+    tarifa_valor: Decimal
+    tiempo_transcurrido_min: int
+    tiempo_gracia_min: int = 0
+
+    def __post_init__(self) -> None:
+        if self.tarifa_valor < Decimal("0"):
+            raise ValueError("El valor de la tarifa no puede ser negativo.")
+        if self.tiempo_gracia_min < 0:
+            raise ValueError("El tiempo de gracia no puede ser negativo.")
+
+
+class EstrategiaCalculoEstadia(ABC):
+    """Abstracción extensible (OCP/LSP) para reglas de cobro por estadía."""
+
+    @abstractmethod
+    def calcular_monto(self, contexto: ContextoEstadia) -> Decimal:
+        ...
+
+
+class TarifaHoraConGraciaEstrategia(EstrategiaCalculoEstadia):
+    """Cobra por horas/fracciones descontando un tiempo de gracia inicial."""
+
+    def calcular_monto(self, contexto: ContextoEstadia) -> Decimal:
+        minutos = max(0, contexto.tiempo_transcurrido_min)
+        gracia = max(0, contexto.tiempo_gracia_min)
+        if gracia > 0 and minutos <= gracia:
+            return Decimal("0.00")
+
+        minutos_cobrables = max(1, minutos - gracia)
+        fracciones = max(1, math.ceil(minutos_cobrables / 60))
+        monto = (contexto.tarifa_valor * fracciones).quantize(Decimal("0.01"))
+        return max(Decimal("0.00"), monto)
+
+
+class TarifaPlenaEstrategia(EstrategiaCalculoEstadia):
+    """Cobra una tarifa fija plena una vez superado el tiempo de gracia."""
+
+    def calcular_monto(self, contexto: ContextoEstadia) -> Decimal:
+        minutos = max(0, contexto.tiempo_transcurrido_min)
+        gracia = max(0, contexto.tiempo_gracia_min)
+        if gracia > 0 and minutos <= gracia:
+            return Decimal("0.00")
+        return max(Decimal("0.00"), contexto.tarifa_valor.quantize(Decimal("0.01")))
+
+
+class CalculadoraEstadia:
+    """Ejecuta una estrategia de cálculo de estadía garantizando montos >= 0."""
+
+    def __init__(
+        self,
+        estrategia: EstrategiaCalculoEstadia | None = None,
+    ) -> None:
+        self._estrategia = estrategia or TarifaHoraConGraciaEstrategia()
+
+    def calcular(self, contexto: ContextoEstadia) -> Decimal:
+        monto = self._estrategia.calcular_monto(contexto)
+        return max(Decimal("0.00"), monto.quantize(Decimal("0.01")))
+
+
+def formatear_duracion_minutos(minutos: int) -> str:
+    """Formatea una duración en minutos como texto legible para operador."""
+    minutos_seguros = max(0, minutos)
+    horas = minutos_seguros // 60
+    mins = minutos_seguros % 60
+    if horas == 0:
+        return f"{mins} min"
+    return f"{horas}h {mins:02d}m"
 
 
 @dataclass(frozen=True)

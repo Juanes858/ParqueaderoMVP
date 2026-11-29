@@ -457,6 +457,14 @@ def test_simulated_entry_requires_operator_and_documents_openapi_schema(
     assert response.status_code == 201
     assert response.json()["placa"] == "ABC123"
 
+    duplicada = client.post(
+        "/accesos/entrada/simulada",
+        headers=headers,
+        json={**payload, "placa": "abc-123"},
+    )
+    assert duplicada.status_code == 409
+    assert "VEHICULO_YA_ACTIVO" in duplicada.json()["detail"]
+
     openapi = client.get("/openapi.json").json()
     simulated_schema = openapi["components"]["schemas"]["EntradaSimuladaRequest"]
     assert "examples" in simulated_schema["properties"]["placa"]

@@ -25,6 +25,7 @@ class CobroConsultaResponse(BaseModel):
     tarifa_id: UUID
     valor: Decimal
     estado: str
+    codigo_referencia: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -43,3 +44,15 @@ class PaginaCobrosResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class IngresoDiarioResponse(BaseModel):
+    dia: date
+    cantidad_pagos: int
+    total_ingresado: Decimal
+
+
+class ResumenIngresosDiariosResponse(BaseModel):
+    items: list[IngresoDiarioResponse]
+    total_acumulado: Decimal
+    total_pagos: int

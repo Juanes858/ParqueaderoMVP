@@ -3,13 +3,16 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -32,6 +35,10 @@ class Tarifa(Base):
         CheckConstraint(
             "valor >= 0",
             name=constraints.TARIFA_VALOR_NONNEGATIVE,
+        ),
+        CheckConstraint(
+            "tiempo_gracia_min >= 0",
+            name=constraints.TARIFA_GRACIA_NONNEGATIVE,
         ),
         CheckConstraint(
             "vigente_hasta IS NULL OR vigente_hasta >= vigente_desde",
@@ -57,8 +64,26 @@ class Tarifa(Base):
         ForeignKey("sede.id"),
         nullable=False,
     )
+    nombre: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="Tarifa estándar",
+        server_default=text("'Tarifa estándar'"),
+    )
     tipo_vehiculo: Mapped[str] = mapped_column(String, nullable=False)
     franja: Mapped[str] = mapped_column(String, nullable=False)
     valor: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    tiempo_gracia_min: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    activa: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
     vigente_desde: Mapped[date] = mapped_column(Date, nullable=False)
     vigente_hasta: Mapped[date | None] = mapped_column(Date, nullable=True)

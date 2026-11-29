@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
     Date,
+    DateTime,
     ForeignKey,
     Numeric,
     String,
@@ -35,6 +36,10 @@ class Cobro(Base):
             "dia_operativo",
             name=constraints.COBRO_PLACA_SEDE_DIA_UNIQUE,
         ),
+        UniqueConstraint(
+            "codigo_referencia",
+            name=constraints.COBRO_CODIGO_REFERENCIA_UNIQUE,
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -61,3 +66,11 @@ class Cobro(Base):
     )
     valor: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     estado: Mapped[str] = mapped_column(String, nullable=False)
+    codigo_referencia: Mapped[str | None] = mapped_column(
+        String(24),
+        nullable=True,
+    )
+    entrada_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )

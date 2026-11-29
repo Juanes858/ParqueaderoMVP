@@ -2,14 +2,16 @@ import { useState } from "react";
 
 import { IconLogOut } from "../components/Icons.jsx";
 import CapacityPage from "./CapacityPage.jsx";
-import ConsultationsPage from "./ConsultationsPage.jsx";
 import ConfigurationPage from "./ConfigurationPage.jsx";
+import ConsultationsPage from "./ConsultationsPage.jsx";
+import DailyRevenuePage from "./DailyRevenuePage.jsx";
 import TariffsPage from "./TariffsPage.jsx";
 
 const tabs = [
   { id: "tarifas", label: "Tarifas" },
   { id: "cupos", label: "Cupos" },
   { id: "consultas", label: "Consultas" },
+  { id: "ingresos", label: "Ingresos" },
   { id: "configuracion", label: "Configuración" },
 ];
 
@@ -60,7 +62,7 @@ export default function AdminPanel({ health, onLogout, user }) {
             <p className="eyebrow eyebrow-accent">Panel de control</p>
             <h1>Administración del parqueadero</h1>
             <p className="muted">
-              Gestiona la operación, tarifas, capacidad y auditoría del sistema.
+              Gestiona tarifas, capacidad, recaudo diario y auditoría del sistema.
             </p>
           </div>
           <span
@@ -81,6 +83,7 @@ export default function AdminPanel({ health, onLogout, user }) {
           {activeTab === "tarifas" && <TariffsPage />}
           {activeTab === "cupos" && <CapacityPage />}
           {activeTab === "consultas" && <ConsultationsPage />}
+          {activeTab === "ingresos" && <DailyRevenuePage />}
           {activeTab === "configuracion" && <ConfigurationPage />}
         </section>
       </main>

@@ -119,6 +119,10 @@ export class ApiClient {
     return this.request(path, { ...options, method: "PUT", body });
   }
 
+  delete(path, options = {}) {
+    return this.request(path, { ...options, method: "DELETE" });
+  }
+
   async request(path, { method = "GET", headers: inputHeaders, body } = {}) {
     const requestHeaders = new Headers(inputHeaders);
     const token = this.getToken();

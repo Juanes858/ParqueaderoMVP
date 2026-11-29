@@ -1,7 +1,11 @@
 const CONFIG_ESTADOS = {
   ESPERANDO: { label: "Esperando vehículo", clase: "badge-neutral" },
+  EN_PARQUEADERO: { label: "En Parqueadero", clase: "badge-info" },
+  SIN_COBRO: { label: "Sin cobro", clase: "badge-neutral" },
+  PENDIENTE_PAGO: { label: "Pendiente de Pago", clase: "badge-warning" },
+  LISTO_PARA_SALIR: { label: "Pagado / Listo para Salir", clase: "badge-success" },
   COBRO_PENDIENTE: { label: "Cobro pendiente", clase: "badge-danger" },
-  PAGADO: { label: "Pagado", clase: "badge-success" },
+  PAGADO: { label: "Pagado / Listo para Salir", clase: "badge-success" },
   BARRERA_ABIERTA: { label: "Barrera abierta", clase: "badge-success" },
   LLENO: { label: "LLENO", clase: "badge-danger-solid" },
   BAJA_CONFIANZA: { label: "Lectura con baja confianza", clase: "badge-warning" },

@@ -437,6 +437,83 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
     assert entry_after_expiry.json()["cobro_creado"] is True
 
 
+def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_exit(
+    db_session: Session,
+    cashier_client: tuple[TestClient, dict[str, str], Callable[[datetime], None]],
+) -> None:
+    client, headers, set_time = cashier_client
+    sede = Sede(
+        nombre=f"Ref-{uuid4()}",
+        zona_horaria="America/Bogota",
+        inicio_dia_operativo=time(6),
+        cupos_carro=10,
+        cupos_moto=10,
+    )
+    db_session.add(sede)
+    db_session.flush()
+    entry_lane = Carril(sede_id=sede.id, sentido="ENTRADA")
+    exit_lane = Carril(sede_id=sede.id, sentido="SALIDA")
+    tarifa = Tarifa(
+        sede_id=sede.id,
+        nombre="Carro Hora",
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("5000.00"),
+        tiempo_gracia_min=10,
+        activa=True,
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([entry_lane, exit_lane, tarifa])
+    db_session.commit()
+
+    set_time(datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE))
+    entry = client.post(
+        "/accesos/entrada",
+        headers=headers,
+        json={
+            "evento_id": str(uuid4()),
+            "placa": "REF123",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE).isoformat(),
+        },
+    )
+    assert entry.status_code == 201
+    code = entry.json()["codigo_referencia"]
+    assert code is not None and code.startswith("PAY-")
+
+    # 90 minutos después con 10 min de gracia -> 80 min cobrables -> 2 horas -> 10000
+    set_time(datetime(2026, 3, 10, 9, 30, tzinfo=LOCAL_ZONE))
+    lookup = client.get(f"/pagos/referencia/{code}", headers=headers)
+    assert lookup.status_code == 200
+    assert lookup.json()["placa"] == "REF123"
+    assert lookup.json()["tiempo_transcurrido_min"] == 90
+    assert Decimal(lookup.json()["monto_a_cobrar"]) == Decimal("10000.00")
+    assert lookup.json()["estado_referencia"] == "PENDIENTE"
+
+    confirm = client.post(f"/pagos/referencia/{code}/confirmar", headers=headers)
+    assert confirm.status_code == 200
+    assert confirm.json()["estado_referencia"] == "PAGADA"
+    assert Decimal(confirm.json()["monto_pagado"]) == Decimal("10000.00")
+    assert confirm.json()["salida_habilitada"] is True
+
+    reuse = client.post(f"/pagos/referencia/{code}/confirmar", headers=headers)
+    assert reuse.status_code == 409
+    assert "pagado y validado" in reuse.json()["detail"]
+
+    already_paid_lookup = client.get(f"/pagos/referencia/{code}", headers=headers)
+    assert already_paid_lookup.status_code == 200
+    assert already_paid_lookup.json()["estado_referencia"] == "PAGADA"
+    assert already_paid_lookup.json()["pagado_en"] is not None
+
+    exit_resp = client.post(
+        "/accesos/salida",
+        headers=headers,
+        json={"placa": "REF123", "carril_id": str(exit_lane.id)},
+    )
+    assert exit_resp.status_code == 200
+    assert exit_resp.json()["barrera_abre"] is True
+
+
 def test_concurrent_cash_payments_create_one_payment_and_pass(
     database_engine,
 ) -> None:

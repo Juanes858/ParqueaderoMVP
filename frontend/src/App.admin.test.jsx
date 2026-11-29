@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -16,9 +16,12 @@ const site = {
 const existingTariff = {
   id: "tariff-1",
   sede_id: site.id,
+  nombre: "Carro Diurna",
   tipo_vehiculo: "CARRO",
   franja: "DIURNA",
   valor: "12000.00",
+  tiempo_gracia_min: 10,
+  activa: true,
   vigente_desde: "2026-03-10",
   vigente_hasta: null,
 };
@@ -101,10 +104,28 @@ function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
       const created = {
         ...payload,
         id: "tariff-new",
+        nombre: payload.nombre || "Carro Diurna",
+        tiempo_gracia_min: payload.tiempo_gracia_min ?? 0,
+        activa: payload.activa ?? true,
         vigente_hasta: payload.vigente_hasta ?? null,
       };
       tariffs.unshift(created);
       return jsonResponse(created, 201);
+    }
+    if (url.pathname.startsWith("/tarifas/") && method === "PUT") {
+      const id = url.pathname.split("/").pop();
+      const payload = JSON.parse(options.body);
+      const index = tariffs.findIndex((item) => item.id === id);
+      if (index === -1) return jsonResponse({ detail: "Not found" }, 404);
+      tariffs[index] = { ...tariffs[index], ...payload };
+      return jsonResponse(tariffs[index]);
+    }
+    if (url.pathname.startsWith("/tarifas/") && method === "DELETE") {
+      const id = url.pathname.split("/").pop();
+      const index = tariffs.findIndex((item) => item.id === id);
+      if (index === -1) return jsonResponse({ detail: "Not found" }, 404);
+      tariffs.splice(index, 1);
+      return { ok: true, status: 204, json: async () => null };
     }
     if (url.pathname === "/sedes/") {
       return jsonResponse([siteState]);
@@ -116,13 +137,29 @@ function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
       Object.assign(siteState, JSON.parse(options.body));
       return jsonResponse(siteState);
     }
-    if (url.pathname === "/consultas/eventos") {
+    if (url.pathname === "/consultas/eventos" && method === "GET") {
       return jsonResponse({
         items: [accessEvent],
         total: 1,
         page: Number(url.searchParams.get("page") ?? 1),
         page_size: 10,
         total_pages: 1,
+      });
+    }
+    if (url.pathname.startsWith("/consultas/eventos/") && method === "DELETE") {
+      return { ok: true, status: 204, json: async () => null };
+    }
+    if (url.pathname.startsWith("/consultas/cobros/") && method === "DELETE") {
+      return { ok: true, status: 204, json: async () => null };
+    }
+    if (url.pathname.startsWith("/consultas/vehiculos/") && method === "DELETE") {
+      const placa = url.pathname.split("/").pop();
+      return jsonResponse({
+        placa,
+        eventos_eliminados: 1,
+        cobros_eliminados: 1,
+        pases_eliminados: 1,
+        pagos_eliminados: 1,
       });
     }
     if (url.pathname === "/consultas/cobros") {
@@ -132,6 +169,24 @@ function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
         page: Number(url.searchParams.get("page") ?? 1),
         page_size: 10,
         total_pages: 0,
+      });
+    }
+    if (url.pathname === "/consultas/ingresos-diarios") {
+      return jsonResponse({
+        items: [
+          {
+            dia: "2026-03-11",
+            cantidad_pagos: 2,
+            total_ingresado: "36000.00",
+          },
+          {
+            dia: "2026-03-10",
+            cantidad_pagos: 1,
+            total_ingresado: "12000.00",
+          },
+        ],
+        total_acumulado: "48000.00",
+        total_pagos: 3,
       });
     }
     if (url.pathname === "/configuracion/operativa" && method === "GET") {
@@ -435,4 +490,110 @@ it("updates the global schedule and LPR threshold from Configuration", async () 
     nighttime_end: "07:00",
     lpr_confidence_threshold: 0.85,
   });
+});
+
+it("supports full CRUD editing and deleting tariffs with confirmation", async () => {
+  const user = userEvent.setup();
+  const { calls } = installApiMock();
+  renderApp();
+  await user.type(screen.getByLabelText("Usuario"), "test-user");
+  await user.type(screen.getByLabelText("Contraseña"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
+
+  await user.click(await screen.findByRole("button", { name: "Editar" }));
+  const editDialog = screen.getByRole("dialog");
+  expect(
+    within(editDialog).getByRole("heading", { name: "Editar tarifa" }),
+  ).toBeInTheDocument();
+  await user.clear(within(editDialog).getByLabelText("Nombre / Categoría"));
+  await user.type(
+    within(editDialog).getByLabelText("Nombre / Categoría"),
+    "Carro Hora VIP",
+  );
+  await user.click(
+    within(editDialog).getByRole("button", { name: "Guardar cambios" }),
+  );
+
+  expect(
+    await screen.findByText("Tarifa actualizada correctamente."),
+  ).toBeInTheDocument();
+  expect(await screen.findByText("Carro Hora VIP")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Eliminar" }));
+  expect(screen.getByRole("heading", { name: "Eliminar tarifa" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Confirmar eliminación" }));
+
+  expect(
+    await screen.findByText("Tarifa eliminada correctamente."),
+  ).toBeInTheDocument();
+  expect(
+    calls.some((call) => call.method === "DELETE" && call.url.pathname === "/tarifas/tariff-1"),
+  ).toBe(true);
+});
+
+it("shows daily collected revenue in the Ingresos tab", async () => {
+  const user = userEvent.setup();
+  installApiMock();
+  renderApp();
+  await user.type(screen.getByLabelText("Usuario"), "test-user");
+  await user.type(screen.getByLabelText("Contraseña"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
+
+  await user.click(await screen.findByRole("tab", { name: "Ingresos" }));
+  expect(
+    await screen.findByRole("heading", { name: "Ingresos por día" }),
+  ).toBeInTheDocument();
+  expect(await screen.findByTestId("recaudo-total-acumulado")).toHaveTextContent(
+    "48.000",
+  );
+  expect(screen.getByTestId("recaudo-ultimo-dia")).toHaveTextContent("36.000");
+  expect(screen.getByText("2026-03-11")).toBeInTheDocument();
+});
+
+it("allows administrator to delete events and reset plate history in Consultas", async () => {
+  const user = userEvent.setup();
+  const { calls } = installApiMock();
+  renderApp();
+  await user.type(screen.getByLabelText("Usuario"), "test-user");
+  await user.type(screen.getByLabelText("Contraseña"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
+
+  await user.click(await screen.findByRole("tab", { name: "Consultas" }));
+  await user.type(screen.getByLabelText("Placa"), "abc123");
+  await user.click(screen.getByRole("button", { name: "Buscar" }));
+
+  expect(await screen.findByText("ABC123")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Eliminar" }));
+  expect(
+    screen.getByRole("heading", { name: "Eliminar evento de acceso" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Confirmar eliminación" }));
+
+  expect(
+    await screen.findByText("Evento de ABC123 eliminado correctamente."),
+  ).toBeInTheDocument();
+  expect(
+    calls.some(
+      (call) =>
+        call.method === "DELETE" &&
+        call.url.pathname === `/consultas/eventos/${accessEvent.id}`,
+    ),
+  ).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Reiniciar placa" }));
+  expect(
+    screen.getByRole("heading", { name: "Reiniciar historial de placa" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Confirmar eliminación" }));
+
+  expect(
+    await screen.findByText(/Historial de ABC123 reiniciado/i),
+  ).toBeInTheDocument();
+  expect(
+    calls.some(
+      (call) =>
+        call.method === "DELETE" &&
+        call.url.pathname === "/consultas/vehiculos/ABC123",
+    ),
+  ).toBe(true);
 });

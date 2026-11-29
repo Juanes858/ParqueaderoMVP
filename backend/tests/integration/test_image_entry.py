@@ -245,3 +245,66 @@ def test_image_entry_detects_exit_and_allows_reentry_when_no_debt(
     )
     assert third.status_code == 201, third.text
     assert third.json()["tipo_movimiento"] == "ENTRADA"
+
+    activos = client.get("/accesos/vehiculos-activos", headers=headers)
+    assert activos.status_code == 200
+    assert any(item["placa"] == "ABC12D" for item in activos.json())
+
+
+def test_active_vehicles_and_image_exit_ignore_prior_orphan_exits(
+    image_entry_client,
+    db_session,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.accesos.infrastructure.models import EventoAcceso, Vehiculo
+
+    client, carril_id, headers = image_entry_client
+    carril_entrada = db_session.get(Carril, carril_id)
+    carril_salida = (
+        db_session.query(Carril)
+        .filter(Carril.sede_id == carril_entrada.sede_id, Carril.sentido == "SALIDA")
+        .first()
+    )
+    db_session.add(Vehiculo(placa="ORP123", tipo="CARRO"))
+    db_session.flush()
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa="ORP123",
+            carril_id=carril_salida.id,
+            ocurrido_en=datetime.now(UTC) - timedelta(hours=1),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.commit()
+
+    entry = client.post(
+        "/accesos/entrada/imagen",
+        headers=headers,
+        data={"carril_id": carril_id},
+        files={"imagen": ("ORP123_0.92.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert entry.status_code == 201, entry.text
+    assert entry.json()["tipo_movimiento"] == "ENTRADA"
+    code = entry.json()["codigo_referencia"]
+    assert code is not None
+
+    activos = client.get("/accesos/vehiculos-activos", headers=headers)
+    assert activos.status_code == 200
+    encontrado = next(
+        (item for item in activos.json() if item["placa"] == "ORP123"),
+        None,
+    )
+    assert encontrado is not None
+    assert encontrado["codigo_referencia"] == code
+
+    exit_resp = client.post(
+        "/accesos/entrada/imagen",
+        headers=headers,
+        data={"carril_id": carril_id},
+        files={"imagen": ("ORP123_0.92.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert exit_resp.status_code == 200, exit_resp.text
+    assert exit_resp.json()["tipo_movimiento"] == "SALIDA"

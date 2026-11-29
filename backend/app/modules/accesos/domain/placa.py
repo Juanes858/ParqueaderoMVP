@@ -11,7 +11,17 @@ class ClasificadorPlaca:
     def normalizar(placa: str) -> str:
         if not placa:
             raise PlacaInvalidaError("La placa no puede estar vacía")
-        return placa.upper().replace(" ", "").replace("-", "")
+        placa_limpia = placa.strip().upper().replace(" ", "").replace("-", "")
+        if not placa_limpia:
+            raise PlacaInvalidaError("La placa no puede estar vacía")
+        return placa_limpia
+
+    @staticmethod
+    def normalizar_opcional(valor: object) -> object:
+        """Normaliza placas en validadores sin fallar ante tipos no string."""
+        if not isinstance(valor, str):
+            return valor
+        return valor.strip().upper().replace(" ", "").replace("-", "")
 
     @staticmethod
     def clasificar(placa_raw: str) -> str:
