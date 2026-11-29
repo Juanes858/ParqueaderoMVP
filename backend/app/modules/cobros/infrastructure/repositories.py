@@ -17,6 +17,10 @@ class SqlAlchemyCobroRepository:
 
     def add(self, cobro: Cobro) -> bool:
         """Insert a charge unless this plate already has one for that day."""
+        codigo_referencia = (
+            cobro.codigo_referencia
+            or generar_codigo_referencia_unico(self._session)
+        )
         result = self._session.execute(
             insert(CobroModel)
             .values(
@@ -27,7 +31,7 @@ class SqlAlchemyCobroRepository:
                 tarifa_id=cobro.tarifa_id,
                 valor=cobro.valor,
                 estado=cobro.estado,
-                codigo_referencia=cobro.codigo_referencia,
+                codigo_referencia=codigo_referencia,
                 entrada_en=cobro.entrada_en,
             )
             .on_conflict_do_nothing(

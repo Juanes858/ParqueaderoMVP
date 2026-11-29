@@ -16,9 +16,8 @@ from app.modules.auth.domain.entities import Rol
 from app.modules.cobros.domain.states import TransicionCobroInvalidaError
 from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.pagos.application.services import (
-    ConfirmarPagoPorReferenciaUseCase,
     RegistrarPagoEfectivoUseCase,
-    ValidarCodigoReferenciaUseCase,
+    ValidarPagoPorCodigoUseCase,
 )
 from app.modules.pagos.domain.exceptions import (
     CobroNoEncontradoError,
@@ -58,34 +57,28 @@ class PagoEfectivoResponse(BaseModel):
     vence_pase_en: datetime
 
 
-class ValidacionReferenciaResponse(BaseModel):
-    codigo_referencia: str
-    cobro_id: UUID
-    placa: str
-    sede_id: UUID
-    sede_nombre: str
-    tipo_vehiculo: str
-    tarifa_nombre: str
-    tarifa_valor: Decimal
-    tiempo_gracia_min: int
-    hora_entrada: datetime
-    tiempo_transcurrido_min: int
-    tiempo_formateado: str
-    monto_a_cobrar: Decimal
-    estado_referencia: str
-    vehiculo_en_parqueadero: bool
-    puede_confirmar: bool
-    puede_salir: bool
-    pagado_en: datetime | None = None
+class ValidarPagoRequest(BaseModel):
+    codigo_referencia: str = Field(min_length=1, max_length=24)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("codigo_referencia", mode="before")
+    @classmethod
+    def normalizar_codigo(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
 
 
-class PagoReferenciaConfirmadoResponse(BaseModel):
+class ValidarPagoResponse(BaseModel):
     codigo_referencia: str
     cobro_id: UUID
-    placa: str
-    estado_referencia: str
-    monto_pagado: Decimal
+    pago_id: UUID
     pase_id: UUID
+    placa: str
+    valor_pagado: Decimal
+    estado_cobro: str
+    dia_operativo: date
     pagado_en: datetime
     vence_pase_en: datetime
     salida_habilitada: bool
@@ -102,6 +95,15 @@ class CobroPendienteResponse(BaseModel):
 
 class ErrorResponse(BaseModel):
     detail: str
+
+
+class ErrorDetallePagoResponse(BaseModel):
+    codigo: str
+    mensaje: str
+
+
+class ErrorValidacionPagoResponse(BaseModel):
+    detail: ErrorDetallePagoResponse
 
 
 @router.get(
@@ -132,91 +134,77 @@ def consultar_cobros_pendientes(
     ]
 
 
-@router.get(
-    "/referencia/{codigo_referencia}",
-    response_model=ValidacionReferenciaResponse,
-    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
-)
-def validar_codigo_referencia(
-    codigo_referencia: str,
-    db: Session = Depends(get_db),
-    clock: Clock = Depends(get_clock),
-) -> ValidacionReferenciaResponse:
-    try:
-        resultado = ValidarCodigoReferenciaUseCase(db, clock).ejecutar(
-            codigo_referencia
-        )
-    except CobroNoEncontradoError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
-    except PagoNoPermitidoError as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
-        ) from error
-
-    return ValidacionReferenciaResponse(
-        codigo_referencia=resultado.codigo_referencia,
-        cobro_id=resultado.cobro_id,
-        placa=resultado.placa,
-        sede_id=resultado.sede_id,
-        sede_nombre=resultado.sede_nombre,
-        tipo_vehiculo=resultado.tipo_vehiculo,
-        tarifa_nombre=resultado.tarifa_nombre,
-        tarifa_valor=resultado.tarifa_valor,
-        tiempo_gracia_min=resultado.tiempo_gracia_min,
-        hora_entrada=resultado.hora_entrada,
-        tiempo_transcurrido_min=resultado.tiempo_transcurrido_min,
-        tiempo_formateado=resultado.tiempo_formateado,
-        monto_a_cobrar=resultado.monto_a_cobrar,
-        estado_referencia=resultado.estado_referencia,
-        vehiculo_en_parqueadero=resultado.vehiculo_en_parqueadero,
-        puede_confirmar=resultado.puede_confirmar,
-        puede_salir=resultado.puede_salir,
-        pagado_en=resultado.pagado_en,
-    )
-
-
 @router.post(
-    "/referencia/{codigo_referencia}/confirmar",
-    response_model=PagoReferenciaConfirmadoResponse,
+    "/validar",
+    summary="Validar pago por código de referencia único",
+    description=(
+        "Valida el código de referencia generado al ingreso, registra el pago en "
+        "efectivo (pase diario vigente hasta fin del día operativo) y habilita "
+        "la salida. Rechaza códigos usados, inexistentes o de cobros no pagables."
+    ),
+    response_model=ValidarPagoResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorValidacionPagoResponse,
+            "description": "Código de referencia no encontrado.",
+        },
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorValidacionPagoResponse,
+            "description": (
+                "Código de referencia ya utilizado o cobro en estado no pagable."
+            ),
+        },
+    },
     dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
 )
-def confirmar_pago_por_referencia(
-    codigo_referencia: str,
+def validar_pago_por_codigo(
+    payload: ValidarPagoRequest,
     db: Session = Depends(get_db),
     clock: Clock = Depends(get_clock),
-) -> PagoReferenciaConfirmadoResponse:
+) -> ValidarPagoResponse:
     try:
-        resultado = ConfirmarPagoPorReferenciaUseCase(db, clock).ejecutar(
-            codigo_referencia
+        resultado = ValidarPagoPorCodigoUseCase(db, clock).ejecutar(
+            payload.codigo_referencia
         )
     except CobroNoEncontradoError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
+            detail={
+                "codigo": "REFERENCIA_NO_ENCONTRADA",
+                "mensaje": str(error),
+            },
+        ) from error
+    except (CobroYaPagadoError, ReferenciaPagoEnUsoError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "codigo": "REFERENCIA_YA_USADA",
+                "mensaje": str(error),
+            },
         ) from error
     except (
-        CobroYaPagadoError,
         PagoNoPermitidoError,
         PaseNoEncontradoError,
-        ReferenciaPagoEnUsoError,
         TransicionCobroInvalidaError,
     ) as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=str(error),
+            detail={
+                "codigo": "COBRO_NO_PAGABLE",
+                "mensaje": str(error),
+            },
         ) from error
 
-    return PagoReferenciaConfirmadoResponse(
+    return ValidarPagoResponse(
         codigo_referencia=resultado.codigo_referencia,
         cobro_id=resultado.cobro_id,
-        placa=resultado.placa,
-        estado_referencia=resultado.estado_referencia,
-        monto_pagado=resultado.monto_pagado,
+        pago_id=resultado.pago_id,
         pase_id=resultado.pase_id,
+        placa=resultado.placa,
+        valor_pagado=resultado.valor_pagado,
+        estado_cobro=resultado.estado_cobro,
+        dia_operativo=resultado.dia_operativo,
         pagado_en=resultado.pagado_en,
         vence_pase_en=resultado.vence_pase_en,
         salida_habilitada=resultado.salida_habilitada,
