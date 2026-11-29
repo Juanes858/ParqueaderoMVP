@@ -11,6 +11,10 @@ export function listTariffs(filters = {}) {
   return apiClient.get(query ? `/tarifas/?${query}` : "/tarifas/");
 }
 
+export function getTariff(tariffId) {
+  return apiClient.get(`/tarifas/${tariffId}`);
+}
+
 export function createOrUpdateTariff(payload) {
   return apiClient.post("/tarifas/", payload);
 }
