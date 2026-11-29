@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import Clock, SystemClock
 from app.core.config import build_operating_day_configuration
-from app.core.operating_day import OperatingDayService
+from app.core.operating_day import OperatingDayService, OperatingPeriod
 from app.modules.accesos.domain.exceptions import PlacaNoEstaDentroError
 from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
 from app.modules.accesos.infrastructure.models import (
@@ -18,10 +18,17 @@ from app.modules.accesos.infrastructure.models import (
     Sede,
     Vehiculo,
 )
+from app.modules.cobros.domain.motor_cobro import (
+    EstrategiaCobroConfigurada,
+    MotorCobro,
+    TarifaNoConfiguradaError,
+)
 from app.modules.cobros.domain.states import estado_cobro
 from app.modules.cobros.infrastructure.models import Cobro
+from app.modules.cobros.infrastructure.repositories import SqlAlchemyCobroRepository
 from app.modules.pases.infrastructure.repositories import SqlAlchemyPaseRepository
 from app.modules.tarifas.infrastructure.models import Tarifa
+from app.modules.tarifas.infrastructure.repositories import SqlAlchemyTarifaRepository
 
 
 def _normalizar_placa_segura(placa: str) -> str:
@@ -213,9 +220,15 @@ def listar_tarifas_vigentes_operador(
 
 
 class ValidarSalidaVehiculoUseCase:
-    def __init__(self, db: Session, clock: Clock | None = None):
+    def __init__(
+        self,
+        db: Session,
+        clock: Clock | None = None,
+        operating_periods: tuple[OperatingPeriod, ...] | None = None,
+    ):
         self.db = db
         self._clock = clock or SystemClock()
+        self._operating_periods = operating_periods
 
     def ejecutar(
         self,
@@ -245,12 +258,18 @@ class ValidarSalidaVehiculoUseCase:
                 detail="La sede asociada al carril no existe.",
             )
 
-        if not vehiculo_en_parqueadero(self.db, placa, sede.id):
+        dentro = listar_vehiculos_dentro_de_sede(
+            self.db,
+            sede_id=sede.id,
+            placa=placa,
+        )
+        if not dentro:
             err = PlacaNoEstaDentroError(placa)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"{err.codigo}: {err.mensaje}",
             )
+        ultima_entrada = dentro[0]["ultima_entrada"]
 
         vehiculo = self.db.query(Vehiculo).filter(Vehiculo.placa == placa).first()
         if vehiculo is None:
@@ -261,58 +280,30 @@ class ValidarSalidaVehiculoUseCase:
 
         instante = self._clock.now()
         configuracion = replace(
-            build_operating_day_configuration(),
+            build_operating_day_configuration(periods=self._operating_periods),
             operating_day_start=sede.inicio_dia_operativo,
             timezone=sede.zona_horaria,
         )
-        dia_operativo = OperatingDayService(
+        operating_day_service = OperatingDayService(
             clock=self._clock,
             configuration=configuracion,
-        ).dia_operativo(instante)
-
-        cobro = (
-            self.db.query(Cobro)
-            .filter(
-                Cobro.placa == placa,
-                Cobro.sede_id == sede.id,
-                Cobro.dia_operativo == dia_operativo,
-            )
-            .first()
         )
-        if cobro is None:
-            cobro = (
-                self.db.query(Cobro)
-                .filter(
-                    Cobro.placa == placa,
-                    Cobro.sede_id == sede.id,
-                    Cobro.estado == "PAGADO",
-                )
-                .order_by(Cobro.dia_operativo.desc())
-                .first()
-            )
+        dia_operativo = operating_day_service.dia_operativo(instante)
 
+        cobro: Cobro | None = None
         barrera_abre = True
         motivo = "Salida autorizada: sin cobro o sin deuda vigente."
-        if cobro is not None:
-            estado = estado_cobro(cobro.estado)
-            pase = SqlAlchemyPaseRepository(self.db).get_by_charge_id(cobro.id)
-            pase_vigente = pase is not None and pase.esta_vigente(instante)
-            barrera_abre = estado.autoriza_salida(pase_vigente)
-            if not barrera_abre and cobro.estado == "PENDIENTE":
-                motivo = (
-                    "F-05: Salida rechazada. El vehículo posee una deuda "
-                    f"pendiente (Cobro ID: {cobro.id})."
-                )
-            elif not barrera_abre and cobro.estado == "PAGADO":
-                motivo = (
-                    "Salida rechazada: el pase asociado al cobro no está vigente."
-                )
-            elif not barrera_abre:
-                motivo = (
-                    f"Salida rechazada: el cobro está en estado {cobro.estado}."
-                )
-            else:
-                motivo = "Salida autorizada mediante un pase vigente."
+
+        if vehiculo.tipo != "MOTO":
+            cobro, barrera_abre, motivo = self._resolver_salida_carro(
+                placa=placa,
+                sede=sede,
+                tipo_vehiculo=vehiculo.tipo,
+                instante=instante,
+                dia_operativo=dia_operativo,
+                operating_day_service=operating_day_service,
+                ultima_entrada=ultima_entrada,
+            )
 
         registrado_en = instante
         if barrera_abre:
@@ -339,3 +330,124 @@ class ValidarSalidaVehiculoUseCase:
             "valor": cobro.valor if cobro is not None else Decimal("0.00"),
             "codigo_referencia": cobro.codigo_referencia if cobro is not None else None,
         }
+
+    def _resolver_salida_carro(
+        self,
+        *,
+        placa: str,
+        sede: Sede,
+        tipo_vehiculo: str,
+        instante: datetime,
+        dia_operativo: date,
+        operating_day_service: OperatingDayService,
+        ultima_entrada: datetime,
+    ) -> tuple[Cobro | None, bool, str]:
+        cobro_pendiente = (
+            self.db.query(Cobro)
+            .filter(
+                Cobro.placa == placa,
+                Cobro.sede_id == sede.id,
+                Cobro.estado == "PENDIENTE",
+            )
+            .order_by(Cobro.dia_operativo.asc())
+            .first()
+        )
+        if cobro_pendiente is not None:
+            return (
+                cobro_pendiente,
+                False,
+                "F-05: Salida rechazada. El vehículo posee una deuda pendiente "
+                f"(Cobro ID: {cobro_pendiente.id}, "
+                f"día operativo: {cobro_pendiente.dia_operativo.isoformat()}).",
+            )
+
+        cobro = (
+            self.db.query(Cobro)
+            .filter(
+                Cobro.placa == placa,
+                Cobro.sede_id == sede.id,
+                Cobro.dia_operativo == dia_operativo,
+            )
+            .first()
+        )
+        cobro_referencia = cobro
+        if cobro_referencia is None:
+            cobro_referencia = (
+                self.db.query(Cobro)
+                .filter(
+                    Cobro.placa == placa,
+                    Cobro.sede_id == sede.id,
+                    Cobro.estado == "PAGADO",
+                )
+                .order_by(Cobro.dia_operativo.desc())
+                .first()
+            )
+
+        pase_vigente = False
+        if cobro_referencia is not None:
+            pase = SqlAlchemyPaseRepository(self.db).get_by_charge_id(
+                cobro_referencia.id
+            )
+            pase_vigente = pase is not None and pase.esta_vigente(instante)
+
+        if (
+            cobro_referencia is not None
+            and estado_cobro(cobro_referencia.estado).autoriza_salida(pase_vigente)
+        ):
+            return (
+                cobro_referencia,
+                True,
+                "Salida autorizada mediante un pase vigente.",
+            )
+
+        if cobro is None:
+            try:
+                liquidacion = MotorCobro(
+                    EstrategiaCobroConfigurada(
+                        SqlAlchemyTarifaRepository(self.db),
+                        operating_day_service,
+                    )
+                ).liquidar(sede.id, tipo_vehiculo, instante)
+            except TarifaNoConfiguradaError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=str(error),
+                ) from error
+
+            if liquidacion.tarifa.valor <= Decimal("0.00"):
+                return (
+                    None,
+                    True,
+                    "Salida autorizada: sin cobro o sin deuda vigente.",
+                )
+
+            cobro_nuevo, _ = SqlAlchemyCobroRepository(
+                self.db
+            ).crear_o_recuperar_pendiente(
+                placa=placa,
+                sede_id=sede.id,
+                dia_operativo=dia_operativo,
+                tarifa_id=liquidacion.tarifa.id,
+                valor=liquidacion.tarifa.valor,
+                entrada_en=ultima_entrada,
+            )
+            self.db.commit()
+            return (
+                cobro_nuevo,
+                False,
+                "Salida rechazada: debe pagar el cobro del nuevo día operativo "
+                f"(Cobro ID: {cobro_nuevo.id}, "
+                f"día operativo: {cobro_nuevo.dia_operativo.isoformat()}).",
+            )
+
+        if cobro.estado == "PAGADO":
+            return (
+                cobro,
+                False,
+                "Salida rechazada: el pase asociado al cobro no está vigente.",
+            )
+        return (
+            cobro,
+            False,
+            f"Salida rechazada: el cobro está en estado {cobro.estado}.",
+        )

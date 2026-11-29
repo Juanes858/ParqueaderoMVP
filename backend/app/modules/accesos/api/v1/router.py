@@ -490,7 +490,11 @@ async def registrar_entrada_por_imagen(
                 carril_entrada.sede_id,
                 carril_salida_id,
             )
-            salida = ValidarSalidaVehiculoUseCase(db, clock).ejecutar(
+            salida = ValidarSalidaVehiculoUseCase(
+                db,
+                clock,
+                operating_periods=configuracion.operating_periods,
+            ).ejecutar(
                 placa=lectura.placa,
                 carril_id=carril_salida.id,
                 foto_url=foto_url,
@@ -640,7 +644,12 @@ def validar_salida(
     """
     HU-07 Salida: La barrera no abre con deuda.
     """
-    caso_uso = ValidarSalidaVehiculoUseCase(db, clock)
+    configuracion = obtener_configuracion_operativa(db)
+    caso_uso = ValidarSalidaVehiculoUseCase(
+        db,
+        clock,
+        operating_periods=configuracion.operating_periods,
+    )
     resultado = caso_uso.ejecutar(
         placa=payload.placa, carril_id=payload.carril_id, foto_url=payload.foto_url
     )

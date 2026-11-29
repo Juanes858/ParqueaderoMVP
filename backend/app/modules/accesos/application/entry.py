@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
@@ -38,7 +38,6 @@ from app.modules.accesos.infrastructure.models import (
     Sede,
     Vehiculo,
 )
-from app.modules.cobros.domain.entities import Cobro as CobroEntity
 from app.modules.cobros.domain.motor_cobro import (
     EstrategiaCobroConfigurada,
     Liquidacion,
@@ -291,37 +290,20 @@ class RegistrarEntradaUseCase:
                 tarifa_valor = liquidacion.tarifa.valor
                 valor = tarifa_valor
                 if tarifa_valor > Decimal("0.00"):
-                    cobro_id = uuid4()
-                    codigo_generado = generar_codigo_referencia_unico(self._db)
-                    cobro_creado = SqlAlchemyCobroRepository(self._db).add(
-                        CobroEntity(
-                            id=cobro_id,
-                            placa=placa_normalizada,
-                            sede_id=sede.id,
-                            dia_operativo=dia_operativo,
-                            tarifa_id=liquidacion.tarifa.id,
-                            valor=tarifa_valor,
-                            estado="PENDIENTE",
-                            codigo_referencia=codigo_generado,
-                            entrada_en=ocurrido_en,
-                        )
+                    cobro_persistido, cobro_creado = SqlAlchemyCobroRepository(
+                        self._db
+                    ).crear_o_recuperar_pendiente(
+                        placa=placa_normalizada,
+                        sede_id=sede.id,
+                        dia_operativo=dia_operativo,
+                        tarifa_id=liquidacion.tarifa.id,
+                        valor=tarifa_valor,
+                        entrada_en=ocurrido_en,
                     )
-                    if not cobro_creado:
-                        cobro_existente = (
-                            self._db.query(Cobro)
-                            .filter(
-                                Cobro.placa == placa_normalizada,
-                                Cobro.sede_id == sede.id,
-                                Cobro.dia_operativo == dia_operativo,
-                            )
-                            .one()
-                        )
-                        cobro_id = cobro_existente.id
-                        tarifa_id = cobro_existente.tarifa_id
-                        valor = cobro_existente.valor
-                        codigo_referencia = cobro_existente.codigo_referencia
-                    else:
-                        codigo_referencia = codigo_generado
+                    cobro_id = cobro_persistido.id
+                    tarifa_id = cobro_persistido.tarifa_id
+                    valor = cobro_persistido.valor
+                    codigo_referencia = cobro_persistido.codigo_referencia
 
         self._db.commit()
         return ResultadoEntrada(
