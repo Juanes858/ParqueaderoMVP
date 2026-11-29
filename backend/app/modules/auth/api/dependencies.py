@@ -14,7 +14,7 @@ from app.modules.auth.domain.exceptions import (
 from app.modules.auth.infrastructure.repositories import SqlAlchemyUsuarioRepository
 from app.modules.auth.infrastructure.tokens import PyJwtTokenService
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
 
 def get_usuario_actual(

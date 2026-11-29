@@ -13,33 +13,37 @@ function withQuery(path, filters) {
 }
 
 export function listAccessEvents(filters) {
-  return withQuery("/consultas/eventos", {
+  return withQuery("/api/v1/consultas/eventos", {
     ...filters,
     placa: filters.placa?.trim().toUpperCase(),
   });
 }
 
 export function listCharges(filters) {
-  return withQuery("/consultas/cobros", {
+  return withQuery("/api/v1/consultas/cobros", {
     ...filters,
     placa: filters.placa?.trim().toUpperCase(),
   });
 }
 
 export function getDailyRevenue(filters = {}) {
-  return withQuery("/consultas/ingresos-diarios", filters);
+  return withQuery("/api/v1/consultas/ingresos-diarios", filters);
 }
 
 export function deleteAccessEvent(eventoId) {
-  return apiClient.delete(`/consultas/eventos/${encodeURIComponent(eventoId)}`);
+  return apiClient.delete(
+    `/api/v1/consultas/eventos/${encodeURIComponent(eventoId)}`,
+  );
 }
 
 export function deleteCharge(cobroId) {
-  return apiClient.delete(`/consultas/cobros/${encodeURIComponent(cobroId)}`);
+  return apiClient.delete(
+    `/api/v1/consultas/cobros/${encodeURIComponent(cobroId)}`,
+  );
 }
 
 export function resetPlateHistory(placa) {
   return apiClient.delete(
-    `/consultas/vehiculos/${encodeURIComponent(normalizarPlaca(placa))}`,
+    `/api/v1/consultas/vehiculos/${encodeURIComponent(normalizarPlaca(placa))}`,
   );
 }

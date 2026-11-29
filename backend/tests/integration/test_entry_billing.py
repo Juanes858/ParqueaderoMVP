@@ -487,10 +487,10 @@ def test_simulated_entry_requires_operator_and_documents_openapi_schema(
     error_schema = openapi["components"]["schemas"]["ErrorDetalleResponse"]
     assert {"codigo", "mensaje"} <= set(error_schema["properties"])
     for path in (
-        "/accesos/entrada",
-        "/accesos/entrada/imagen",
-        "/accesos/entrada/simulada",
-        "/accesos/salida",
+        "/api/v1/accesos/entrada",
+        "/api/v1/accesos/entrada/imagen",
+        "/api/v1/accesos/entrada/simulada",
+        "/api/v1/accesos/salida",
     ):
         assert "409" in openapi["paths"][path]["post"]["responses"]
 

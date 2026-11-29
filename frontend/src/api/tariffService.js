@@ -8,26 +8,28 @@ export function listTariffs(filters = {}) {
     }
   }
   const query = params.toString();
-  return apiClient.get(query ? `/tarifas/?${query}` : "/tarifas/");
+  return apiClient.get(
+    query ? `/api/v1/tarifas/?${query}` : "/api/v1/tarifas/",
+  );
 }
 
 export function getTariff(tariffId) {
-  return apiClient.get(`/tarifas/${tariffId}`);
+  return apiClient.get(`/api/v1/tarifas/${tariffId}`);
 }
 
 export function createOrUpdateTariff(payload) {
-  return apiClient.post("/tarifas/", payload);
+  return apiClient.post("/api/v1/tarifas/", payload);
 }
 
 export function updateTariff(tariffId, payload) {
-  return apiClient.put(`/tarifas/${tariffId}`, payload);
+  return apiClient.put(`/api/v1/tarifas/${tariffId}`, payload);
 }
 
 export function deleteTariff(tariffId) {
-  return apiClient.delete(`/tarifas/${tariffId}`);
+  return apiClient.delete(`/api/v1/tarifas/${tariffId}`);
 }
 
 export function listOperatorTariffs(sedeId = "") {
   const query = sedeId ? `?sede_id=${encodeURIComponent(sedeId)}` : "";
-  return apiClient.get(`/accesos/tarifas-vigentes${query}`);
+  return apiClient.get(`/api/v1/accesos/tarifas-vigentes${query}`);
 }

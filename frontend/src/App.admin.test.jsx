@@ -64,19 +64,20 @@ function installApiMock({
   const calls = [];
   const fetchMock = vi.fn(async (input, options = {}) => {
     const url = new URL(input, window.location.origin);
+    const pathname = url.pathname.replace(/^\/api\/v1/, "");
     const method = options.method ?? "GET";
     calls.push({ method, url, body: options.body });
 
-    if (url.pathname === "/health") {
+    if (pathname === "/health") {
       return jsonResponse({ status: "ok" });
     }
-    if (url.pathname === "/auth/login") {
+    if (pathname === "/auth/login") {
       return jsonResponse({ access_token: "test-token", token_type: "bearer" });
     }
-    if (url.pathname === "/auth/me") {
+    if (pathname === "/auth/me") {
       return jsonResponse({ username: "test-user", rol: role, activo: true });
     }
-    if (url.pathname === "/carriles/") {
+    if (pathname === "/carriles" || pathname === "/carriles/") {
       return jsonResponse([
         {
           id: "lane-entry",
@@ -92,10 +93,10 @@ function installApiMock({
         },
       ]);
     }
-    if (url.pathname === "/tarifas/" && method === "GET") {
+    if (pathname === "/tarifas/" && method === "GET") {
       return jsonResponse(tariffs);
     }
-    if (url.pathname === "/tarifas/" && method === "POST") {
+    if (pathname === "/tarifas/" && method === "POST") {
       const payload = JSON.parse(options.body);
       if (rejectTariff) {
         return jsonResponse(
@@ -117,8 +118,8 @@ function installApiMock({
       tariffs.unshift(created);
       return jsonResponse(created, 201);
     }
-    if (url.pathname.startsWith("/tarifas/") && method === "GET") {
-      const id = url.pathname.split("/").pop();
+    if (pathname.startsWith("/tarifas/") && method === "GET") {
+      const id = pathname.split("/").pop();
       const found = tariffs.find((item) => item.id === id);
       if (!found) {
         return jsonResponse(
@@ -128,38 +129,38 @@ function installApiMock({
       }
       return jsonResponse(found);
     }
-    if (url.pathname.startsWith("/tarifas/") && method === "PUT") {
+    if (pathname.startsWith("/tarifas/") && method === "PUT") {
       if (rejectEditError) {
         return jsonResponse({ detail: rejectEditError }, 409);
       }
-      const id = url.pathname.split("/").pop();
+      const id = pathname.split("/").pop();
       const payload = JSON.parse(options.body);
       const index = tariffs.findIndex((item) => item.id === id);
       if (index === -1) return jsonResponse({ detail: "Not found" }, 404);
       tariffs[index] = { ...tariffs[index], ...payload };
       return jsonResponse(tariffs[index]);
     }
-    if (url.pathname.startsWith("/tarifas/") && method === "DELETE") {
+    if (pathname.startsWith("/tarifas/") && method === "DELETE") {
       if (rejectDeleteError) {
         return jsonResponse({ detail: rejectDeleteError }, 409);
       }
-      const id = url.pathname.split("/").pop();
+      const id = pathname.split("/").pop();
       const index = tariffs.findIndex((item) => item.id === id);
       if (index === -1) return jsonResponse({ detail: "Not found" }, 404);
       tariffs.splice(index, 1);
       return { ok: true, status: 204, json: async () => null };
     }
-    if (url.pathname === "/sedes/") {
+    if (pathname === "/sedes/") {
       return jsonResponse([siteState]);
     }
-    if (url.pathname === `/sedes/${site.id}/cupos` && method === "GET") {
+    if (pathname === `/sedes/${site.id}/cupos` && method === "GET") {
       return jsonResponse(siteState);
     }
-    if (url.pathname === `/sedes/${site.id}/cupos` && method === "PUT") {
+    if (pathname === `/sedes/${site.id}/cupos` && method === "PUT") {
       Object.assign(siteState, JSON.parse(options.body));
       return jsonResponse(siteState);
     }
-    if (url.pathname === "/consultas/eventos" && method === "GET") {
+    if (pathname === "/consultas/eventos" && method === "GET") {
       return jsonResponse({
         items: [accessEvent],
         total: 1,
@@ -168,14 +169,14 @@ function installApiMock({
         total_pages: 1,
       });
     }
-    if (url.pathname.startsWith("/consultas/eventos/") && method === "DELETE") {
+    if (pathname.startsWith("/consultas/eventos/") && method === "DELETE") {
       return { ok: true, status: 204, json: async () => null };
     }
-    if (url.pathname.startsWith("/consultas/cobros/") && method === "DELETE") {
+    if (pathname.startsWith("/consultas/cobros/") && method === "DELETE") {
       return { ok: true, status: 204, json: async () => null };
     }
-    if (url.pathname.startsWith("/consultas/vehiculos/") && method === "DELETE") {
-      const placa = url.pathname.split("/").pop();
+    if (pathname.startsWith("/consultas/vehiculos/") && method === "DELETE") {
+      const placa = pathname.split("/").pop();
       return jsonResponse({
         placa,
         eventos_eliminados: 1,
@@ -184,7 +185,7 @@ function installApiMock({
         pagos_eliminados: 1,
       });
     }
-    if (url.pathname === "/consultas/cobros") {
+    if (pathname === "/consultas/cobros") {
       return jsonResponse({
         items: [],
         total: 0,
@@ -193,7 +194,7 @@ function installApiMock({
         total_pages: 0,
       });
     }
-    if (url.pathname === "/consultas/ingresos-diarios") {
+    if (pathname === "/consultas/ingresos-diarios") {
       return jsonResponse({
         items: [
           {
@@ -211,10 +212,10 @@ function installApiMock({
         total_pagos: 3,
       });
     }
-    if (url.pathname === "/configuracion/operativa" && method === "GET") {
+    if (pathname === "/configuracion/operativa" && method === "GET") {
       return jsonResponse(configurationState);
     }
-    if (url.pathname === "/configuracion/operativa" && method === "PUT") {
+    if (pathname === "/configuracion/operativa" && method === "PUT") {
       Object.assign(configurationState, JSON.parse(options.body));
       return jsonResponse(configurationState);
     }
@@ -293,7 +294,8 @@ it("restores a valid administrator session from session storage", async () => {
 
   expect(await screen.findByRole("tab", { name: "Tarifas" })).toBeInTheDocument();
   const profileRequest = fetchMock.mock.calls.find(
-    ([url]) => new URL(url, window.location.origin).pathname === "/auth/me",
+    ([url]) =>
+      new URL(url, window.location.origin).pathname === "/api/v1/auth/me",
   );
   expect(profileRequest[1].headers.get("Authorization")).toBe(
     "Bearer restored-token",
@@ -329,13 +331,13 @@ it("creates and lists a tariff through the administrator panel", async () => {
   expect(
     calls.some(
       (call) =>
-        call.method === "GET" && call.url.pathname === "/tarifas/",
+        call.method === "GET" && call.url.pathname === "/api/v1/tarifas/",
     ),
   ).toBe(true);
   expect(
     calls.some(
       (call) =>
-        call.method === "POST" && call.url.pathname === "/tarifas/",
+        call.method === "POST" && call.url.pathname === "/api/v1/tarifas/",
     ),
   ).toBe(true);
   expect(sessionStorage.getItem("access_token")).toBe("test-token");
@@ -393,7 +395,7 @@ it("edits a tariff by submitting a new version", async () => {
   ).toBeInTheDocument();
   const versions = calls.filter(
     (call) =>
-      call.method === "POST" && call.url.pathname === "/tarifas/",
+      call.method === "POST" && call.url.pathname === "/api/v1/tarifas/",
   );
   expect(versions).toHaveLength(1);
   expect(JSON.parse(versions[0].body)).toMatchObject({
@@ -428,7 +430,7 @@ it("saves site capacities from the Cupos tab", async () => {
   const updateCall = calls.find(
     (call) =>
       call.method === "PUT" &&
-      call.url.pathname === `/sedes/${site.id}/cupos`,
+      call.url.pathname === `/api/v1/sedes/${site.id}/cupos`,
   );
   expect(JSON.parse(updateCall.body)).toEqual({
     cupos_carro: 30,
@@ -453,7 +455,7 @@ it("normalizes the consultation plate and submits event filters", async () => {
   const queryCall = calls.find(
     (call) =>
       call.method === "GET" &&
-      call.url.pathname === "/consultas/eventos",
+      call.url.pathname === "/api/v1/consultas/eventos",
   );
   expect(queryCall.url.searchParams.get("placa")).toBe("ABC123");
   expect(queryCall.url.searchParams.get("desde")).toBe("2026-03-10");
@@ -477,7 +479,7 @@ it("sends the selected charge state to the paginated consultation", async () => 
       calls.some(
         (call) =>
           call.method === "GET" &&
-          call.url.pathname === "/consultas/cobros" &&
+          call.url.pathname === "/api/v1/consultas/cobros" &&
           call.url.searchParams.get("estado") === "PENDIENTE",
       ),
     ).toBe(true);
@@ -524,7 +526,7 @@ it("updates the global schedule and LPR threshold from Configuration", async () 
   const updateCall = calls.find(
     (call) =>
       call.method === "PUT" &&
-      call.url.pathname === "/configuracion/operativa",
+      call.url.pathname === "/api/v1/configuracion/operativa",
   );
   expect(JSON.parse(updateCall.body)).toEqual({
     daytime_start: "07:00",
@@ -570,7 +572,7 @@ it("supports full CRUD editing and deleting tariffs with confirmation", async ()
     await screen.findByText("Tarifa eliminada correctamente."),
   ).toBeInTheDocument();
   expect(
-    calls.some((call) => call.method === "DELETE" && call.url.pathname === "/tarifas/tariff-1"),
+    calls.some((call) => call.method === "DELETE" && call.url.pathname === "/api/v1/tarifas/tariff-1"),
   ).toBe(true);
 });
 
@@ -619,7 +621,7 @@ it("allows administrator to delete events and reset plate history in Consultas",
     calls.some(
       (call) =>
         call.method === "DELETE" &&
-        call.url.pathname === `/consultas/eventos/${accessEvent.id}`,
+        call.url.pathname === `/api/v1/consultas/eventos/${accessEvent.id}`,
     ),
   ).toBe(true);
 
@@ -636,7 +638,7 @@ it("allows administrator to delete events and reset plate history in Consultas",
     calls.some(
       (call) =>
         call.method === "DELETE" &&
-        call.url.pathname === "/consultas/vehiculos/ABC123",
+        call.url.pathname === "/api/v1/consultas/vehiculos/ABC123",
     ),
   ).toBe(true);
 });
@@ -683,7 +685,7 @@ it("allows creating a MOTO tariff with zero value and displays live RN-02 valida
     await screen.findByText("Tarifa creada correctamente."),
   ).toBeInTheDocument();
   const createCall = calls.find(
-    (call) => call.method === "POST" && call.url.pathname === "/tarifas/",
+    (call) => call.method === "POST" && call.url.pathname === "/api/v1/tarifas/",
   );
   expect(createCall).toBeTruthy();
   expect(JSON.parse(createCall.body)).toMatchObject({

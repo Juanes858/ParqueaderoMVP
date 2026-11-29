@@ -1,21 +1,21 @@
 import { apiClient } from "./client.js";
 
 export function registerEntry(payload) {
-  return apiClient.post("/accesos/entrada", payload);
+  return apiClient.post("/api/v1/accesos/entrada", payload);
 }
 
 export function registerSimulatedEntry(payload, options) {
-  return apiClient.post("/accesos/entrada/simulada", payload, options);
+  return apiClient.post("/api/v1/accesos/entrada/simulada", payload, options);
 }
 
 export function registerEntryByImage(formData, options) {
-  return apiClient.post("/accesos/entrada/imagen", formData, options);
+  return apiClient.post("/api/v1/accesos/entrada/imagen", formData, options);
 }
 
 export function registerExit(payload) {
-  return apiClient.post("/accesos/salida", payload);
+  return apiClient.post("/api/v1/accesos/salida", payload);
 }
 
 export function listActiveVehicles(options) {
-  return apiClient.get("/accesos/vehiculos-activos", options);
+  return apiClient.get("/api/v1/accesos/vehiculos-activos", options);
 }

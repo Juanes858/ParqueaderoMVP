@@ -6,14 +6,16 @@ export function listPendingPayments(accessToken = "") {
     ? { Authorization: `Bearer ${token}` }
     : undefined;
 
-  return apiClient.get("/pagos/pendientes", { headers });
+  return apiClient.get("/api/v1/pagos/pendientes", { headers });
 }
 
 export function registerCashPayment(payload) {
-  return apiClient.post("/pagos/efectivo", payload);
+  return apiClient.post("/api/v1/pagos/efectivo", payload);
 }
 
 export function validatePaymentCode(codigoReferencia) {
   const normalized = String(codigoReferencia || "").trim().toUpperCase();
-  return apiClient.post("/pagos/validar", { codigo_referencia: normalized });
+  return apiClient.post("/api/v1/pagos/validar", {
+    codigo_referencia: normalized,
+  });
 }
