@@ -29,8 +29,8 @@ class TarifaBase(BaseModel):
     )
     valor: Decimal = Field(
         ...,
-        gt=0,
-        description="Valor positivo de la tarifa (mayor a cero)",
+        ge=0,
+        description="Valor no negativo de la tarifa (0 permitido para motos)",
     )
     tiempo_gracia_min: int = Field(
         default=0,
