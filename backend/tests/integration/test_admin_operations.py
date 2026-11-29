@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.clock import FixedClock, get_clock
 from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
@@ -167,7 +168,8 @@ def test_admin_tariff_create_applies_rn02_and_versions_rn07(
         headers=headers,
     )
     assert invalid_night_rate.status_code == 400
-    assert "RN-02" in invalid_night_rate.json()["detail"]
+    assert invalid_night_rate.json()["detail"]["codigo"] == "RN_02"
+    assert "RN-02" in invalid_night_rate.json()["detail"]["mensaje"]
 
     night_rate = client.post(
         "/tarifas/",
@@ -466,6 +468,36 @@ def test_admin_tariff_full_crud_edit_and_delete(
     assert created.json()["nombre"] == "Carro Hora Base"
     assert created.json()["tiempo_gracia_min"] == 15
 
+    fetched = client.get(f"/tarifas/{tarifa_id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["id"] == tarifa_id
+    assert fetched.json()["nombre"] == "Carro Hora Base"
+
+    missing = client.get(f"/tarifas/{uuid4()}", headers=headers)
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["codigo"] == "TARIFA_NO_ENCONTRADA"
+
+    op_headers = {"Authorization": f"Bearer {_token(client, administrator=False)}"}
+    assert client.get(f"/tarifas/{tarifa_id}", headers=op_headers).status_code == 403
+    assert (
+        client.put(
+            f"/tarifas/{tarifa_id}",
+            json={
+                "sede_id": str(sede.id),
+                "nombre": "No permitido",
+                "tipo_vehiculo": "CARRO",
+                "franja": "DIURNA",
+                "valor": "12000",
+                "tiempo_gracia_min": 0,
+                "activa": True,
+                "vigente_desde": "2026-03-10",
+            },
+            headers=op_headers,
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/tarifas/{tarifa_id}", headers=op_headers).status_code == 403
+
     updated = client.put(
         f"/tarifas/{tarifa_id}",
         json={
@@ -492,10 +524,10 @@ def test_admin_tariff_full_crud_edit_and_delete(
         "/tarifas/",
         json={
             "sede_id": str(sede.id),
-            "nombre": "Tarifa Cero",
+            "nombre": "Tarifa Negativa",
             "tipo_vehiculo": "CARRO",
             "franja": "DIURNA",
-            "valor": "0",
+            "valor": "-100",
             "tiempo_gracia_min": 0,
             "activa": True,
             "vigente_desde": "2026-03-10",
@@ -652,3 +684,290 @@ def test_admin_can_delete_consultation_records_and_reset_plate(
     assert deleted.json()["pases_eliminados"] == 1
     assert deleted.json()["pagos_eliminados"] == 1
     assert db_session.get(Vehiculo, "RST123") is None
+
+
+
+def test_admin_moto_tariff_zero_allows_moto_entry_without_charge(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede("Moto Cero")
+    db_session.add(sede)
+    db_session.flush()
+    entry_lane = Carril(sede_id=sede.id, sentido="ENTRADA")
+    db_session.add(entry_lane)
+    db_session.flush()
+
+    admin_headers = {"Authorization": f"Bearer {_token(client, administrator=True)}"}
+    moto_tariff = client.post(
+        "/tarifas/",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Moto Diurna Gratuita",
+            "tipo_vehiculo": "MOTO",
+            "franja": "DIURNA",
+            "valor": "0",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-10",
+        },
+        headers=admin_headers,
+    )
+    assert moto_tariff.status_code == 201
+    assert Decimal(moto_tariff.json()["valor"]) == Decimal("0")
+
+    op_headers = {"Authorization": f"Bearer {_token(client, administrator=False)}"}
+    entry = client.post(
+        "/accesos/entrada",
+        json={
+            "evento_id": str(uuid4()),
+            "placa": "MTO12A",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": "2026-03-10T14:00:00+00:00",
+            "confianza_lpr": 0.99,
+            "lectura_manual": False,
+        },
+        headers=op_headers,
+    )
+    assert entry.status_code == 201
+    assert entry.json()["cobro_creado"] is False
+    assert entry.json()["tarifa_id"] == moto_tariff.json()["id"]
+    assert Decimal(entry.json()["valor"]) == Decimal("0.00")
+    assert db_session.query(Cobro).filter(Cobro.placa == "MTO12A").count() == 0
+
+
+def test_put_tariff_blocks_value_change_when_in_use_and_validates_overlap(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede("PUT Tarifas")
+    db_session.add(sede)
+    db_session.flush()
+    tarifa_diurna_1 = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("15000"),
+        vigente_desde=date(2026, 3, 1),
+        vigente_hasta=date(2026, 3, 15),
+    )
+    tarifa_diurna_2 = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("16000"),
+        vigente_desde=date(2026, 3, 16),
+    )
+    tarifa_nocturna = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="NOCTURNA",
+        valor=Decimal("9000"),
+        vigente_desde=date(2026, 3, 1),
+    )
+    db_session.add(Vehiculo(placa="PUT123", tipo="CARRO"))
+    db_session.flush()
+    db_session.add(
+        Cobro(
+            placa="PUT123",
+            sede_id=sede.id,
+            dia_operativo=date(2026, 3, 5),
+            tarifa_id=tarifa_diurna_1.id,
+            valor=Decimal("15000"),
+            estado="PENDIENTE",
+        )
+    )
+    db_session.flush()
+
+    headers = {"Authorization": f"Bearer {_token(client, administrator=True)}"}
+
+    blocked_value = client.put(
+        f"/tarifas/{tarifa_diurna_1.id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Diurna Cambio Valor",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "15500",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-01",
+            "vigente_hasta": "2026-03-15",
+        },
+        headers=headers,
+    )
+    assert blocked_value.status_code == 409
+    assert blocked_value.json()["detail"]["codigo"] == "TARIFA_EN_USO"
+
+    allowed_rename = client.put(
+        f"/tarifas/{tarifa_diurna_1.id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Diurna Renombrada",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "15000",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-01",
+            "vigente_hasta": "2026-03-15",
+        },
+        headers=headers,
+    )
+    assert allowed_rename.status_code == 200
+    assert allowed_rename.json()["nombre"] == "Diurna Renombrada"
+
+    rn02_reject = client.put(
+        f"/tarifas/{tarifa_nocturna.id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Nocturna Invalida",
+            "tipo_vehiculo": "CARRO",
+            "franja": "NOCTURNA",
+            "valor": "16000",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-01",
+        },
+        headers=headers,
+    )
+    assert rn02_reject.status_code == 400
+    assert rn02_reject.json()["detail"]["codigo"] == "RN_02"
+
+    overlap_reject = client.put(
+        f"/tarifas/{tarifa_diurna_2.id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Diurna Solapada",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "16000",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-10",
+        },
+        headers=headers,
+    )
+    assert overlap_reject.status_code == 409
+    assert overlap_reject.json()["detail"]["codigo"] == "VIGENCIA_SOLAPADA"
+
+    duplicate_start = client.put(
+        f"/tarifas/{tarifa_diurna_2.id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Diurna Duplicada",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "16000",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-01",
+        },
+        headers=headers,
+    )
+    assert duplicate_start.status_code == 409
+    assert duplicate_start.json()["detail"]["codigo"] == "TARIFA_DUPLICADA"
+
+
+def test_delete_tariff_blocks_when_in_use_or_vehicles_inside_and_keeps_prior_closed(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede("DELETE Tarifas")
+    db_session.add(sede)
+    db_session.flush()
+    carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
+    carril_salida = Carril(sede_id=sede.id, sentido="SALIDA")
+    tarifa_usada = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="NOCTURNA",
+        valor=Decimal("8000"),
+        vigente_desde=date(2026, 3, 1),
+    )
+    tarifa_cerrada = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("14000"),
+        vigente_desde=date(2026, 3, 1),
+        vigente_hasta=date(2026, 3, 9),
+    )
+    tarifa_vigente = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("15000"),
+        vigente_desde=date(2026, 3, 10),
+    )
+    db_session.add_all(
+        [carril_entrada, carril_salida, Vehiculo(placa="DEL123", tipo="CARRO")]
+    )
+    db_session.flush()
+    db_session.add_all(
+        [
+            Cobro(
+                placa="DEL123",
+                sede_id=sede.id,
+                dia_operativo=date(2026, 3, 9),
+                tarifa_id=tarifa_usada.id,
+                valor=Decimal("8000"),
+                estado="PAGADO",
+            ),
+            EventoAcceso(
+                id=uuid4(),
+                placa="DEL123",
+                carril_id=carril_entrada.id,
+                ocurrido_en=datetime(2026, 3, 10, 14, 0, tzinfo=UTC),
+                confianza_lpr=0.99,
+                lectura_manual=False,
+            ),
+        ]
+    )
+    db_session.flush()
+
+    headers = {"Authorization": f"Bearer {_token(client, administrator=True)}"}
+    app.dependency_overrides[get_clock] = lambda: FixedClock(
+        datetime(2026, 3, 10, 15, 0, tzinfo=UTC)
+    )
+    try:
+        in_use_delete = client.delete(f"/tarifas/{tarifa_usada.id}", headers=headers)
+        assert in_use_delete.status_code == 409
+        assert in_use_delete.json()["detail"]["codigo"] == "TARIFA_EN_USO"
+
+        vehicles_inside_delete = client.delete(
+            f"/tarifas/{tarifa_vigente.id}",
+            headers=headers,
+        )
+        assert vehicles_inside_delete.status_code == 409
+        assert (
+            vehicles_inside_delete.json()["detail"]["codigo"]
+            == "TARIFA_CON_VEHICULOS_DENTRO"
+        )
+
+        db_session.add(
+            EventoAcceso(
+                id=uuid4(),
+                placa="DEL123",
+                carril_id=carril_salida.id,
+                ocurrido_en=datetime(2026, 3, 10, 16, 0, tzinfo=UTC),
+                confianza_lpr=0.99,
+                lectura_manual=False,
+            )
+        )
+        db_session.flush()
+
+        deleted = client.delete(f"/tarifas/{tarifa_vigente.id}", headers=headers)
+        assert deleted.status_code == 204
+        assert db_session.get(Tarifa, tarifa_vigente.id) is None
+
+        db_session.refresh(tarifa_cerrada)
+        assert tarifa_cerrada.vigente_hasta == date(2026, 3, 9)
+    finally:
+        app.dependency_overrides.pop(get_clock, None)

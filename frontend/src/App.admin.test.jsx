@@ -52,7 +52,12 @@ function jsonResponse(data, status = 200) {
   };
 }
 
-function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
+function installApiMock({
+  role = "ADMINISTRADOR",
+  rejectTariff = false,
+  rejectEditError = null,
+  rejectDeleteError = null,
+} = {}) {
   const tariffs = [existingTariff];
   const siteState = { ...site };
   const configurationState = { ...operationalConfiguration };
@@ -112,7 +117,21 @@ function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
       tariffs.unshift(created);
       return jsonResponse(created, 201);
     }
+    if (url.pathname.startsWith("/tarifas/") && method === "GET") {
+      const id = url.pathname.split("/").pop();
+      const found = tariffs.find((item) => item.id === id);
+      if (!found) {
+        return jsonResponse(
+          { detail: { codigo: "TARIFA_NO_ENCONTRADA", mensaje: "La tarifa no existe." } },
+          404,
+        );
+      }
+      return jsonResponse(found);
+    }
     if (url.pathname.startsWith("/tarifas/") && method === "PUT") {
+      if (rejectEditError) {
+        return jsonResponse({ detail: rejectEditError }, 409);
+      }
       const id = url.pathname.split("/").pop();
       const payload = JSON.parse(options.body);
       const index = tariffs.findIndex((item) => item.id === id);
@@ -121,6 +140,9 @@ function installApiMock({ role = "ADMINISTRADOR", rejectTariff = false } = {}) {
       return jsonResponse(tariffs[index]);
     }
     if (url.pathname.startsWith("/tarifas/") && method === "DELETE") {
+      if (rejectDeleteError) {
+        return jsonResponse({ detail: rejectDeleteError }, 409);
+      }
       const id = url.pathname.split("/").pop();
       const index = tariffs.findIndex((item) => item.id === id);
       if (index === -1) return jsonResponse({ detail: "Not found" }, 404);
@@ -607,4 +629,80 @@ it("allows administrator to delete events and reset plate history in Consultas",
         call.url.pathname === "/consultas/vehiculos/ABC123",
     ),
   ).toBe(true);
+});
+
+
+it("allows creating a MOTO tariff with zero value and displays live RN-02 validation", async () => {
+  const user = userEvent.setup();
+  const { calls } = installApiMock();
+  renderApp();
+  await user.type(screen.getByLabelText("Usuario"), "test-user");
+  await user.type(screen.getByLabelText("Contraseña"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
+
+  expect(await screen.findByText("Historial de tarifas")).toBeInTheDocument();
+
+  // Live RN-02 feedback before submitting CARRO NOCTURNA >= 12000
+  await user.selectOptions(screen.getAllByLabelText("Franja")[0], "NOCTURNA");
+  await user.clear(screen.getByLabelText("Valor (COP)"));
+  await user.type(screen.getByLabelText("Valor (COP)"), "12000");
+  expect(await screen.findByTestId("tariff-live-validation")).toHaveTextContent(
+    /RN-02/i,
+  );
+
+  // Switch to MOTO DIURNA with valor = 0 (RN-01) and create successfully
+  await user.selectOptions(screen.getAllByLabelText("Tipo de vehículo")[0], "MOTO");
+  await user.selectOptions(screen.getAllByLabelText("Franja")[0], "DIURNA");
+  await user.clear(screen.getByLabelText("Valor (COP)"));
+  await user.type(screen.getByLabelText("Valor (COP)"), "0");
+  await user.type(screen.getByLabelText("Nombre / Categoría"), "Moto Gratis");
+  await user.click(screen.getByRole("button", { name: "Crear tarifa" }));
+
+  expect(
+    await screen.findByText("Tarifa creada correctamente."),
+  ).toBeInTheDocument();
+  const createCall = calls.find(
+    (call) => call.method === "POST" && call.url.pathname === "/tarifas/",
+  );
+  expect(createCall).toBeTruthy();
+  expect(JSON.parse(createCall.body)).toMatchObject({
+    tipo_vehiculo: "MOTO",
+    valor: "0",
+  });
+});
+
+it("displays structured 409 errors inside edit modal and on delete", async () => {
+  const user = userEvent.setup();
+  installApiMock({
+    rejectEditError: {
+      codigo: "TARIFA_EN_USO",
+      mensaje: "La tarifa tiene cobros asociados; crea una nueva versión para cambiar el valor.",
+    },
+    rejectDeleteError: {
+      codigo: "TARIFA_CON_VEHICULOS_DENTRO",
+      mensaje: "No puedes eliminar la tarifa vigente mientras haya vehículos dentro.",
+    },
+  });
+  renderApp();
+  await user.type(screen.getByLabelText("Usuario"), "test-user");
+  await user.type(screen.getByLabelText("Contraseña"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
+
+  await user.click(await screen.findByRole("button", { name: "Editar" }));
+  const editDialog = screen.getByRole("dialog");
+  await user.clear(within(editDialog).getByLabelText("Valor (COP)"));
+  await user.type(within(editDialog).getByLabelText("Valor (COP)"), "14000");
+  await user.click(
+    within(editDialog).getByRole("button", { name: "Guardar cambios" }),
+  );
+  expect(await within(editDialog).findByRole("alert")).toHaveTextContent(
+    "La tarifa tiene cobros asociados; crea una nueva versión para cambiar el valor.",
+  );
+
+  await user.click(within(editDialog).getByRole("button", { name: "Cancelar" }));
+  await user.click(screen.getByRole("button", { name: "Eliminar" }));
+  await user.click(screen.getByRole("button", { name: "Confirmar eliminación" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "No puedes eliminar la tarifa vigente mientras haya vehículos dentro.",
+  );
 });

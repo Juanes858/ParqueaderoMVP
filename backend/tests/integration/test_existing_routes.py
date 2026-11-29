@@ -242,7 +242,8 @@ def test_tariff_rn02_rejects_night_equal_or_above_day_rate(
         with pytest.raises(HTTPException) as error:
             crear_o_actualizar_tarifa(db_session, tarifa)
         assert error.value.status_code == 400
-        assert "RN-02" in error.value.detail
+        assert error.value.detail["codigo"] == "RN_02"
+        assert "RN-02" in error.value.detail["mensaje"]
     else:
         created = crear_o_actualizar_tarifa(db_session, tarifa)
         assert created.valor == night_value
