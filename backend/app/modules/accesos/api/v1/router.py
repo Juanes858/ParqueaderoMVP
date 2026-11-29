@@ -25,7 +25,6 @@ from app.modules.accesos.application.services import (
     ValidarSalidaVehiculoUseCase,
     listar_tarifas_vigentes_operador,
     listar_vehiculos_activos,
-    obtener_estado_ingreso_activo,
     vehiculo_en_parqueadero,
 )
 from app.modules.accesos.domain.exceptions import (
@@ -37,8 +36,10 @@ from app.modules.accesos.domain.exceptions import (
     ImagenDemasiadoGrandeError,
     IngresoRechazadoError,
     NombreImagenInvalidoError,
+    PlacaNoEstaDentroError,
+    PlacaYaDentroError,
     SedeNoEncontradaError,
-    VehiculoYaActivoError,
+    SinCuposConfiguradosError,
 )
 from app.modules.accesos.domain.factory import crear_lector_placa
 from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
@@ -225,7 +226,15 @@ class TarifaOperadorResponse(BaseModel):
 
 
 def _http_error_ingreso(error: Exception) -> HTTPException:
-    if isinstance(error, (CupoLlenoError, VehiculoYaActivoError)):
+    if isinstance(
+        error,
+        (
+            CupoLlenoError,
+            SinCuposConfiguradosError,
+            PlacaYaDentroError,
+            PlacaNoEstaDentroError,
+        ),
+    ):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{error.codigo}: {error.mensaje}",
@@ -399,6 +408,8 @@ def registrar_entrada(
         SedeNoEncontradaError,
         TarifaNoConfiguradaError,
         CupoLlenoError,
+        SinCuposConfiguradosError,
+        PlacaYaDentroError,
     ) as error:
         raise _http_error_ingreso(error) from error
     return EntradaResponse.model_validate(resultado)
@@ -536,6 +547,8 @@ async def registrar_entrada_por_imagen(
         SedeNoEncontradaError,
         TarifaNoConfiguradaError,
         CupoLlenoError,
+        SinCuposConfiguradosError,
+        PlacaYaDentroError,
     ) as error:
         eliminar_imagen(foto_url)
         raise _http_error_ingreso(error) from error
@@ -577,21 +590,6 @@ def registrar_entrada_simulada(
     payload: EntradaSimuladaRequest,
     db: Session = Depends(get_db),
 ) -> EntradaResponse:
-    if payload.placa is not None:
-        carril = db.get(Carril, payload.carril_id)
-        if carril is not None:
-            if carril.sentido != "ENTRADA":
-                raise _http_error_ingreso(CarrilNoEsEntradaError())
-            activo = obtener_estado_ingreso_activo(db, payload.placa, carril.sede_id)
-            if activo is not None:
-                raise _http_error_ingreso(
-                    VehiculoYaActivoError(
-                        placa=activo["placa"] or payload.placa,
-                        hora_entrada=activo["hora_entrada"],
-                        codigo_referencia=activo["codigo_referencia"],
-                    )
-                )
-
     configuracion = obtener_configuracion_operativa(db)
     lector = crear_lector_placa(
         settings.lpr_reader_type,
@@ -621,7 +619,8 @@ def registrar_entrada_simulada(
         SedeNoEncontradaError,
         TarifaNoConfiguradaError,
         CupoLlenoError,
-        VehiculoYaActivoError,
+        SinCuposConfiguradosError,
+        PlacaYaDentroError,
     ) as error:
         raise _http_error_ingreso(error) from error
     return EntradaResponse.model_validate(resultado)

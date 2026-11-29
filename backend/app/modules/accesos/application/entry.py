@@ -3,7 +3,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
@@ -13,6 +12,10 @@ from app.core.config import (
     settings,
 )
 from app.core.operating_day import OperatingDayService, OperatingPeriod
+from app.modules.accesos.application.services import (
+    contar_vehiculos_dentro_por_tipo,
+    vehiculo_en_parqueadero,
+)
 from app.modules.accesos.domain.exceptions import (
     CarrilNoEncontradoError,
     CarrilNoEsEntradaError,
@@ -24,6 +27,7 @@ from app.modules.accesos.domain.placa import ClasificadorPlaca
 from app.modules.accesos.domain.validaciones_ingreso import (
     CadenaValidacionIngreso,
     ContextoValidacionIngreso,
+    ValidadorAntiPassback,
     ValidadorConfianza,
     ValidadorCupo,
     ValidadorPaseVigente,
@@ -40,8 +44,10 @@ from app.modules.cobros.domain.motor_cobro import (
     Liquidacion,
     MotorCobro,
 )
-from app.modules.cobros.domain.referencia import generar_codigo_referencia_unico
 from app.modules.cobros.infrastructure.models import Cobro
+from app.modules.cobros.infrastructure.referencia import (
+    generar_codigo_referencia_unico,
+)
 from app.modules.cobros.infrastructure.repositories import SqlAlchemyCobroRepository
 from app.modules.pases.infrastructure.models import Pase
 from app.modules.tarifas.infrastructure.repositories import SqlAlchemyTarifaRepository
@@ -85,6 +91,7 @@ class RegistrarEntradaUseCase:
         self._cadena_validacion = cadena_validacion or CadenaValidacionIngreso(
             (
                 ValidadorConfianza(),
+                ValidadorAntiPassback(),
                 ValidadorCupo(),
                 ValidadorPaseVigente(),
             )
@@ -131,33 +138,6 @@ class RegistrarEntradaUseCase:
             foto_url=foto_url,
         )
 
-    def _ocupacion_actual_por_tipo(self, sede_id: UUID, tipo_vehiculo: str) -> int:
-        entradas = (
-            self._db.query(func.count(EventoAcceso.id))
-            .join(Carril, EventoAcceso.carril_id == Carril.id)
-            .join(Vehiculo, EventoAcceso.placa == Vehiculo.placa)
-            .filter(
-                Carril.sede_id == sede_id,
-                Carril.sentido == "ENTRADA",
-                Vehiculo.tipo == tipo_vehiculo,
-            )
-            .scalar()
-            or 0
-        )
-        salidas = (
-            self._db.query(func.count(EventoAcceso.id))
-            .join(Carril, EventoAcceso.carril_id == Carril.id)
-            .join(Vehiculo, EventoAcceso.placa == Vehiculo.placa)
-            .filter(
-                Carril.sede_id == sede_id,
-                Carril.sentido == "SALIDA",
-                Vehiculo.tipo == tipo_vehiculo,
-            )
-            .scalar()
-            or 0
-        )
-        return max(0, int(entradas) - int(salidas))
-
     def _ejecutar_lectura(
         self,
         evento_id: UUID,
@@ -166,6 +146,14 @@ class RegistrarEntradaUseCase:
         ocurrido_en: datetime,
         foto_url: str | None,
     ) -> ResultadoEntrada:
+        if (
+            self._db.query(EventoAcceso.id)
+            .filter(EventoAcceso.id == evento_id)
+            .first()
+            is not None
+        ):
+            raise EventoAccesoDuplicadoError()
+
         placa_normalizada = lectura.placa.strip().upper()
         carril = self._db.get(Carril, carril_id)
         if carril is None:
@@ -207,7 +195,16 @@ class RegistrarEntradaUseCase:
             sede.cupos_carro if tipo_vehiculo == "CARRO" else sede.cupos_moto
         )
 
-        ocupacion_actual = self._ocupacion_actual_por_tipo(sede.id, tipo_vehiculo)
+        ocupacion_actual = contar_vehiculos_dentro_por_tipo(
+            self._db,
+            sede.id,
+            tipo_vehiculo,
+        )
+        placa_ya_dentro = vehiculo_en_parqueadero(
+            self._db,
+            placa_normalizada,
+            sede.id,
+        )
 
         self._cadena_validacion.validar(
             ContextoValidacionIngreso(
@@ -218,6 +215,8 @@ class RegistrarEntradaUseCase:
                 tipo_vehiculo=tipo_vehiculo,
                 ocupacion_actual=ocupacion_actual,
                 cupo_maximo=cupo_maximo,
+                placa_ya_dentro=placa_ya_dentro,
+                placa=placa_normalizada,
             )
         )
 
