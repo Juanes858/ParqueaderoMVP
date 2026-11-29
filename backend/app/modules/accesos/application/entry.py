@@ -40,6 +40,7 @@ from app.modules.cobros.domain.motor_cobro import (
     Liquidacion,
     MotorCobro,
 )
+from app.modules.cobros.domain.referencia import generar_codigo_referencia_unico
 from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.cobros.infrastructure.repositories import SqlAlchemyCobroRepository
 from app.modules.pases.infrastructure.models import Pase
@@ -62,6 +63,7 @@ class ResultadoEntrada:
     lectura_manual: bool
     confianza_lpr: float
     foto_url: str | None
+    codigo_referencia: str | None = None
 
 
 class RegistrarEntradaUseCase:
@@ -200,7 +202,7 @@ class RegistrarEntradaUseCase:
             .first()
             is not None
         )
-        
+
         cupo_maximo = (
             sede.cupos_carro if tipo_vehiculo == "CARRO" else sede.cupos_moto
         )
@@ -247,6 +249,7 @@ class RegistrarEntradaUseCase:
         cobro_id: UUID | None = None
         tarifa_id: UUID | None = None
         valor: Decimal | None = None
+        codigo_referencia: str | None = None
 
         with self._db.begin_nested():
             if vehiculo is None:
@@ -274,15 +277,23 @@ class RegistrarEntradaUseCase:
                 raise EventoAccesoDuplicadoError()
 
             if cobro_existente is not None:
+                if cobro_existente.codigo_referencia is None:
+                    cobro_existente.codigo_referencia = (
+                        generar_codigo_referencia_unico(self._db)
+                    )
+                if cobro_existente.entrada_en is None:
+                    cobro_existente.entrada_en = ocurrido_en
                 cobro_id = cobro_existente.id
                 tarifa_id = cobro_existente.tarifa_id
                 valor = cobro_existente.valor
+                codigo_referencia = cobro_existente.codigo_referencia
             elif not pase_vigente and liquidacion is not None:
                 tarifa_id = liquidacion.tarifa.id
                 tarifa_valor = liquidacion.tarifa.valor
                 valor = tarifa_valor
                 if tarifa_valor > Decimal("0.00"):
                     cobro_id = uuid4()
+                    codigo_generado = generar_codigo_referencia_unico(self._db)
                     cobro_creado = SqlAlchemyCobroRepository(self._db).add(
                         CobroEntity(
                             id=cobro_id,
@@ -292,6 +303,8 @@ class RegistrarEntradaUseCase:
                             tarifa_id=liquidacion.tarifa.id,
                             valor=tarifa_valor,
                             estado="PENDIENTE",
+                            codigo_referencia=codigo_generado,
+                            entrada_en=ocurrido_en,
                         )
                     )
                     if not cobro_creado:
@@ -307,6 +320,9 @@ class RegistrarEntradaUseCase:
                         cobro_id = cobro_existente.id
                         tarifa_id = cobro_existente.tarifa_id
                         valor = cobro_existente.valor
+                        codigo_referencia = cobro_existente.codigo_referencia
+                    else:
+                        codigo_referencia = codigo_generado
 
         self._db.commit()
         return ResultadoEntrada(
@@ -324,4 +340,5 @@ class RegistrarEntradaUseCase:
             lectura_manual=lectura.lectura_manual,
             confianza_lpr=lectura.confianza,
             foto_url=foto_url,
+            codigo_referencia=codigo_referencia,
         )

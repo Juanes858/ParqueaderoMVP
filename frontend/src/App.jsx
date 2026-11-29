@@ -36,7 +36,7 @@ function OperatorExperience({ accessToken, onLogout, username }) {
         </div>
       </header>
       <main className="main-container">
-        <div style={{ marginBottom: "1.25rem" }}>
+        <div className="operator-notice-bar">
           <Alert variant="warning">
             Acceso al panel administrativo denegado. El rol OPERADOR solo puede
             usar el panel de operación.

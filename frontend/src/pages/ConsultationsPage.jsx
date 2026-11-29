@@ -1,31 +1,27 @@
 import { useState } from "react";
 
 import {
+  deleteAccessEvent,
+  deleteCharge,
   listAccessEvents,
   listCharges,
+  resetPlateHistory,
 } from "../api/consultationService.js";
+import { useToast } from "../hooks/useToast.js";
+import {
+  formatearFechaHora,
+  formatearMonedaCOP,
+} from "../utils/formatters.js";
+import { normalizarPlaca } from "../utils/plate.js";
 import Alert from "../components/Alert.jsx";
 import DataTable from "../components/DataTable.jsx";
 import Field from "../components/Field.jsx";
 import { IconSearch } from "../components/Icons.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
+import Modal from "../components/ui/Modal.jsx";
+import ToastContainer from "../components/ui/ToastContainer.jsx";
 
 const pageSize = 10;
-
-function formatInstant(value) {
-  return new Intl.DateTimeFormat("es-CO", {
-    dateStyle: "short",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-
-function formatCurrency(value) {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(Number(value));
-}
 
 export default function ConsultationsPage() {
   const [kind, setKind] = useState("eventos");
@@ -38,7 +34,11 @@ export default function ConsultationsPage() {
   const [result, setResult] = useState(null);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [pendingDeletion, setPendingDeletion] = useState(null);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const { toasts, showToast, dismissToast } = useToast();
 
   function updateFilter(event) {
     const value =
@@ -53,6 +53,7 @@ export default function ConsultationsPage() {
     setResult(null);
     setPage(1);
     setError("");
+    setSuccess("");
   }
 
   async function search(targetPage = 1) {
@@ -78,6 +79,41 @@ export default function ConsultationsPage() {
     }
   }
 
+  async function confirmDeletion() {
+    if (!pendingDeletion) return;
+    setDeleting(true);
+    setError("");
+    setSuccess("");
+    try {
+      let msg = "";
+      if (pendingDeletion.type === "evento") {
+        await deleteAccessEvent(pendingDeletion.id);
+        msg = `Evento de ${pendingDeletion.placa} eliminado correctamente.`;
+      } else if (pendingDeletion.type === "cobro") {
+        await deleteCharge(pendingDeletion.id);
+        msg = `Cobro de ${pendingDeletion.placa} y sus pases/pagos asociados eliminados.`;
+      } else if (pendingDeletion.type === "placa") {
+        const res = await resetPlateHistory(pendingDeletion.placa);
+        msg = `Historial de ${res.placa} reiniciado (${res.eventos_eliminados} eventos, ${res.cobros_eliminados} cobros, ${res.pases_eliminados} pases).`;
+      }
+      setPendingDeletion(null);
+      setSuccess(msg);
+      showToast({
+        variant: "success",
+        title: "Registro eliminado",
+        message: "Base operativa actualizada.",
+      });
+      if (result) {
+        await search(page);
+      }
+    } catch (requestError) {
+      setError(requestError.message);
+      setPendingDeletion(null);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const columns =
     kind === "eventos"
       ? [
@@ -94,7 +130,7 @@ export default function ConsultationsPage() {
             label: "Fecha y hora",
             render: (event) => (
               <span className="tabular-nums">
-                {formatInstant(event.ocurrido_en)}
+                {formatearFechaHora(event.ocurrido_en)}
               </span>
             ),
           },
@@ -121,6 +157,25 @@ export default function ConsultationsPage() {
               </span>
             ),
           },
+          {
+            key: "actions",
+            label: "Acciones",
+            render: (event) => (
+              <button
+                className="button button-small button-danger"
+                onClick={() =>
+                  setPendingDeletion({
+                    type: "evento",
+                    id: event.id,
+                    placa: event.placa,
+                  })
+                }
+                type="button"
+              >
+                Eliminar
+              </button>
+            ),
+          },
         ]
       : [
           {
@@ -143,7 +198,7 @@ export default function ConsultationsPage() {
             label: "Valor",
             render: (charge) => (
               <strong className="tabular-nums">
-                {formatCurrency(charge.valor)}
+                {formatearMonedaCOP(charge.valor)}
               </strong>
             ),
           },
@@ -151,6 +206,25 @@ export default function ConsultationsPage() {
             key: "estado",
             label: "Estado",
             render: (charge) => <StatusBadge status={charge.estado} />,
+          },
+          {
+            key: "actions",
+            label: "Acciones",
+            render: (charge) => (
+              <button
+                className="button button-small button-danger"
+                onClick={() =>
+                  setPendingDeletion({
+                    type: "cobro",
+                    id: charge.id,
+                    placa: charge.placa,
+                  })
+                }
+                type="button"
+              >
+                Eliminar
+              </button>
+            ),
           },
         ];
 
@@ -194,6 +268,7 @@ export default function ConsultationsPage() {
       </div>
 
       {error && <Alert variant="error">{error}</Alert>}
+      {success && <Alert variant="success">{success}</Alert>}
 
       <section className="surface-card">
         <form
@@ -263,6 +338,21 @@ export default function ConsultationsPage() {
             >
               Limpiar
             </button>
+            {normalizarPlaca(filters.placa) !== "" && (
+              <button
+                className="button button-danger"
+                disabled={loading || deleting}
+                onClick={() =>
+                  setPendingDeletion({
+                    type: "placa",
+                    placa: normalizarPlaca(filters.placa),
+                  })
+                }
+                type="button"
+              >
+                Reiniciar placa
+              </button>
+            )}
           </div>
         </form>
       </section>
@@ -326,6 +416,64 @@ export default function ConsultationsPage() {
           </div>
         )}
       </section>
+
+      <Modal
+        eyebrow="Confirmación requerida"
+        isOpen={Boolean(pendingDeletion)}
+        onClose={() => setPendingDeletion(null)}
+        size="md"
+        subtitle="Esta acción elimina registros operativos para permitir nuevas pruebas limpias."
+        title={
+          pendingDeletion?.type === "placa"
+            ? "Reiniciar historial de placa"
+            : pendingDeletion?.type === "cobro"
+              ? "Eliminar cobro y pase"
+              : "Eliminar evento de acceso"
+        }
+      >
+        <div className="modal-stack">
+          <Alert variant="warning">
+            {pendingDeletion?.type === "placa" ? (
+              <>
+                Se eliminarán todos los eventos de acceso, cobros, pagos y
+                pases vigentes de la placa{" "}
+                <strong>{pendingDeletion.placa}</strong>.
+              </>
+            ) : pendingDeletion?.type === "cobro" ? (
+              <>
+                Se eliminará este cobro de la placa{" "}
+                <strong>{pendingDeletion.placa}</strong> junto con sus pagos y
+                pases asociados.
+              </>
+            ) : (
+              <>
+                Se eliminará este evento de acceso de la placa{" "}
+                <strong>{pendingDeletion?.placa}</strong>.
+              </>
+            )}
+          </Alert>
+          <div className="form-actions">
+            <button
+              className="button button-danger"
+              disabled={deleting}
+              onClick={confirmDeletion}
+              type="button"
+            >
+              {deleting ? "Eliminando..." : "Confirmar eliminación"}
+            </button>
+            <button
+              className="button button-secondary"
+              disabled={deleting}
+              onClick={() => setPendingDeletion(null)}
+              type="button"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <ToastContainer onDismiss={dismissToast} toasts={toasts} />
     </div>
   );
 }

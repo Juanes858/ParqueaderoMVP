@@ -14,3 +14,16 @@ export function listTariffs(filters = {}) {
 export function createOrUpdateTariff(payload) {
   return apiClient.post("/tarifas/", payload);
 }
+
+export function updateTariff(tariffId, payload) {
+  return apiClient.put(`/tarifas/${tariffId}`, payload);
+}
+
+export function deleteTariff(tariffId) {
+  return apiClient.delete(`/tarifas/${tariffId}`);
+}
+
+export function listOperatorTariffs(sedeId = "") {
+  const query = sedeId ? `?sede_id=${encodeURIComponent(sedeId)}` : "";
+  return apiClient.get(`/accesos/tarifas-vigentes${query}`);
+}

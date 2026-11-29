@@ -74,23 +74,43 @@ class LectorImagenSimulado:
         self._confianza_simulada = confianza_simulada
 
     def leer(self) -> LecturaPlaca:
-        coincidencia = re.fullmatch(
+        con_confianza = re.fullmatch(
             r"([A-Za-z0-9 -]+)_([0-9]+(?:\.[0-9]+)?)\.([A-Za-z0-9]+)",
             self._nombre_archivo,
         )
-        if coincidencia is None:
+        solo_placa = re.fullmatch(
+            r"([A-Za-z0-9 -]+)\.([A-Za-z0-9]+)",
+            self._nombre_archivo,
+        )
+
+        if self._placa_simulada is not None:
+            placa_bruta = self._placa_simulada
+            confianza = (
+                self._confianza_simulada
+                if self._confianza_simulada is not None
+                else (
+                    float(con_confianza.group(2))
+                    if con_confianza is not None
+                    else 0.98
+                )
+            )
+        elif con_confianza is not None:
+            placa_bruta = con_confianza.group(1)
+            confianza = (
+                self._confianza_simulada
+                if self._confianza_simulada is not None
+                else float(con_confianza.group(2))
+            )
+        elif solo_placa is not None:
+            placa_bruta = solo_placa.group(1)
+            confianza = (
+                self._confianza_simulada
+                if self._confianza_simulada is not None
+                else 0.95
+            )
+        else:
             raise NombreImagenInvalidoError()
 
-        placa_bruta = (
-            self._placa_simulada
-            if self._placa_simulada is not None
-            else coincidencia.group(1)
-        )
-        confianza = (
-            self._confianza_simulada
-            if self._confianza_simulada is not None
-            else float(coincidencia.group(2))
-        )
         placa = ClasificadorPlaca.normalizar(placa_bruta)
         ClasificadorPlaca.clasificar(placa)
         if not 0 <= confianza <= 1:

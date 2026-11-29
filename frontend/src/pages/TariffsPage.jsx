@@ -1,11 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { listSites } from "../api/capacityService.js";
-import { createOrUpdateTariff, listTariffs } from "../api/tariffService.js";
+import {
+  createOrUpdateTariff,
+  deleteTariff,
+  listTariffs,
+  updateTariff,
+} from "../api/tariffService.js";
+import { useToast } from "../hooks/useToast.js";
+import { formatearMonedaCOP } from "../utils/formatters.js";
 import Alert from "../components/Alert.jsx";
 import DataTable from "../components/DataTable.jsx";
 import Field from "../components/Field.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
+import Modal from "../components/ui/Modal.jsx";
+import ToastContainer from "../components/ui/ToastContainer.jsx";
 
 function localDate() {
   const now = new Date();
@@ -22,20 +31,15 @@ function dayAfter(value) {
 function emptyForm(sedeId = "") {
   return {
     sede_id: sedeId,
+    nombre: "",
     tipo_vehiculo: "CARRO",
     franja: "DIURNA",
     valor: "",
+    tiempo_gracia_min: "0",
+    activa: true,
     vigente_desde: localDate(),
     vigente_hasta: "",
   };
-}
-
-function formatCurrency(value) {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(Number(value));
 }
 
 export default function TariffsPage() {
@@ -48,9 +52,13 @@ export default function TariffsPage() {
   });
   const [form, setForm] = useState(() => emptyForm());
   const [isVersion, setIsVersion] = useState(false);
+  const [editingTariff, setEditingTariff] = useState(null);
+  const [editForm, setEditForm] = useState(() => emptyForm());
+  const [deletingTariff, setDeletingTariff] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const { toasts, showToast, dismissToast } = useToast();
 
   useEffect(() => {
     let active = true;
@@ -107,7 +115,19 @@ export default function TariffsPage() {
   );
 
   function updateForm(event) {
-    setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
+    const value =
+      event.target.type === "checkbox"
+        ? event.target.checked
+        : event.target.value;
+    setForm((current) => ({ ...current, [event.target.name]: value }));
+  }
+
+  function updateEditForm(event) {
+    const value =
+      event.target.type === "checkbox"
+        ? event.target.checked
+        : event.target.value;
+    setEditForm((current) => ({ ...current, [event.target.name]: value }));
   }
 
   function updateFilter(event) {
@@ -122,9 +142,12 @@ export default function TariffsPage() {
     const startDate = earliestStart > localDate() ? earliestStart : localDate();
     setForm({
       sede_id: tarifa.sede_id,
+      nombre: tarifa.nombre || "",
       tipo_vehiculo: tarifa.tipo_vehiculo,
       franja: tarifa.franja,
       valor: String(tarifa.valor),
+      tiempo_gracia_min: String(tarifa.tiempo_gracia_min ?? 0),
+      activa: tarifa.activa ?? true,
       vigente_desde: startDate,
       vigente_hasta: "",
     });
@@ -133,22 +156,93 @@ export default function TariffsPage() {
     setSuccess("");
   }
 
+  function openEditModal(tarifa) {
+    setEditingTariff(tarifa);
+    setEditForm({
+      sede_id: tarifa.sede_id,
+      nombre: tarifa.nombre || "",
+      tipo_vehiculo: tarifa.tipo_vehiculo,
+      franja: tarifa.franja,
+      valor: String(tarifa.valor),
+      tiempo_gracia_min: String(tarifa.tiempo_gracia_min ?? 0),
+      activa: tarifa.activa ?? true,
+      vigente_desde: tarifa.vigente_desde,
+      vigente_hasta: tarifa.vigente_hasta || "",
+    });
+    setError("");
+    setSuccess("");
+  }
+
+  function validateTariffValues(
+    candidate,
+    { editingId = null, isVersionMode = false, isLive = false } = {},
+  ) {
+    const rawValor = String(candidate.valor ?? "").trim();
+    const valorNum = Number(rawValor);
+    if ((!isLive || rawValor !== "") && (!Number.isFinite(valorNum) || valorNum <= 0)) {
+      return "El valor de la tarifa debe ser mayor a cero.";
+    }
+    const graciaNum = Number(candidate.tiempo_gracia_min);
+    if (!Number.isFinite(graciaNum) || graciaNum < 0) {
+      return "El tiempo de gracia no puede ser negativo.";
+    }
+    const nombreLimpio = String(candidate.nombre || "").trim().toLowerCase();
+    if (nombreLimpio) {
+      const duplicada = tarifas.find(
+        (t) =>
+          t.id !== editingId &&
+          t.sede_id === candidate.sede_id &&
+          !t.vigente_hasta &&
+          String(t.nombre || "").trim().toLowerCase() === nombreLimpio &&
+          !(
+            isVersionMode &&
+            t.tipo_vehiculo === candidate.tipo_vehiculo &&
+            t.franja === candidate.franja
+          ),
+      );
+      if (duplicada) {
+        return `Ya existe una tarifa vigente con el nombre "${candidate.nombre.trim()}" en esta sede.`;
+      }
+    }
+    return "";
+  }
+
   async function submitTariff(event) {
     event.preventDefault();
     setError("");
     setSuccess("");
+    const validationError = validateTariffValues(form, {
+      isVersionMode: isVersion,
+    });
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
     setLoading(true);
     try {
       await createOrUpdateTariff({
-        ...form,
+        sede_id: form.sede_id,
+        nombre: form.nombre.trim(),
+        tipo_vehiculo: form.tipo_vehiculo,
+        franja: form.franja,
         valor: form.valor,
+        tiempo_gracia_min: Number(form.tiempo_gracia_min || 0),
+        activa: Boolean(form.activa),
+        vigente_desde: form.vigente_desde,
         vigente_hasta: form.vigente_hasta || null,
       });
-      setSuccess(
-        isVersion
-          ? "Nueva versión creada; el historial anterior se conservó."
-          : "Tarifa creada correctamente.",
-      );
+      const msg = isVersion
+        ? "Nueva versión creada; el historial anterior se conservó."
+        : "Tarifa creada correctamente.";
+      setSuccess(msg);
+      showToast({
+        variant: "success",
+        title: "Tarifa guardada",
+        message: isVersion
+          ? "Versión anterior archivada en el historial."
+          : "Nueva tarifa disponible en el catálogo.",
+      });
       setIsVersion(false);
       setForm(emptyForm(form.sede_id));
       setTarifas(await listTariffs(filters));
@@ -159,7 +253,78 @@ export default function TariffsPage() {
     }
   }
 
+  async function submitEditTariff(event) {
+    event.preventDefault();
+    if (!editingTariff) return;
+    setError("");
+    setSuccess("");
+    const validationError = validateTariffValues(editForm, {
+      editingId: editingTariff.id,
+    });
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await updateTariff(editingTariff.id, {
+        sede_id: editForm.sede_id,
+        nombre: editForm.nombre.trim(),
+        tipo_vehiculo: editForm.tipo_vehiculo,
+        franja: editForm.franja,
+        valor: editForm.valor,
+        tiempo_gracia_min: Number(editForm.tiempo_gracia_min || 0),
+        activa: Boolean(editForm.activa),
+        vigente_desde: editForm.vigente_desde,
+        vigente_hasta: editForm.vigente_hasta || null,
+      });
+      setEditingTariff(null);
+      setSuccess("Tarifa actualizada correctamente.");
+      showToast({
+        variant: "success",
+        title: "Tarifa actualizada",
+        message: "Los cambios quedaron guardados.",
+      });
+      setTarifas(await listTariffs(filters));
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function confirmDeleteTariff() {
+    if (!deletingTariff) return;
+    setError("");
+    setSuccess("");
+    setLoading(true);
+    try {
+      await deleteTariff(deletingTariff.id);
+      setDeletingTariff(null);
+      setSuccess("Tarifa eliminada correctamente.");
+      showToast({
+        variant: "success",
+        title: "Tarifa eliminada",
+        message: "El registro fue eliminado del catálogo.",
+      });
+      setTarifas(await listTariffs(filters));
+    } catch (requestError) {
+      setError(requestError.message);
+      setDeletingTariff(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const columns = [
+    {
+      key: "nombre",
+      label: "Categoría",
+      render: (tarifa) => (
+        <strong>{tarifa.nombre || `${tarifa.tipo_vehiculo} ${tarifa.franja}`}</strong>
+      ),
+    },
     {
       key: "sede_id",
       label: "Sede",
@@ -172,15 +337,15 @@ export default function TariffsPage() {
       label: "Valor",
       render: (tarifa) => (
         <span className="tabular-nums" style={{ fontWeight: 700 }}>
-          {formatCurrency(tarifa.valor)}
+          {formatearMonedaCOP(tarifa.valor)}
         </span>
       ),
     },
     {
-      key: "vigente_desde",
-      label: "Desde",
+      key: "tiempo_gracia_min",
+      label: "Gracia",
       render: (tarifa) => (
-        <span className="tabular-nums">{tarifa.vigente_desde}</span>
+        <span className="tabular-nums">{tarifa.tiempo_gracia_min ?? 0} min</span>
       ),
     },
     {
@@ -194,22 +359,56 @@ export default function TariffsPage() {
         ),
     },
     {
+      key: "activa",
+      label: "Estado",
+      render: (tarifa) => (
+        <span
+          className={`status-badge ${
+            tarifa.activa !== false ? "badge-success" : "badge-neutral"
+          }`}
+        >
+          <span className="status-badge-dot" aria-hidden="true" />
+          {tarifa.activa !== false ? "Activa" : "Inactiva"}
+        </span>
+      ),
+    },
+    {
       key: "action",
-      label: "Acción",
-      render: (tarifa) =>
-        tarifa.vigente_hasta ? (
-          <span className="muted">Historial</span>
-        ) : (
+      label: "Acciones",
+      render: (tarifa) => (
+        <div className="form-actions">
           <button
             className="button button-small button-secondary"
-            onClick={() => startNewVersion(tarifa)}
+            onClick={() => openEditModal(tarifa)}
             type="button"
           >
-            Nueva versión
+            Editar
           </button>
-        ),
+          {!tarifa.vigente_hasta && (
+            <button
+              className="button button-small button-secondary"
+              onClick={() => startNewVersion(tarifa)}
+              type="button"
+            >
+              Nueva versión
+            </button>
+          )}
+          <button
+            className="button button-small button-danger-soft"
+            onClick={() => setDeletingTariff(tarifa)}
+            type="button"
+          >
+            Eliminar
+          </button>
+        </div>
+      ),
     },
   ];
+
+  const liveError = validateTariffValues(form, {
+    isVersionMode: isVersion,
+    isLive: true,
+  });
 
   return (
     <div className="page-content">
@@ -220,19 +419,30 @@ export default function TariffsPage() {
         <section className="surface-card" aria-labelledby="tariff-form-title">
           <div className="surface-card-header">
             <div>
-              <p className="eyebrow eyebrow-accent">Reglas de cobro</p>
+              <p className="eyebrow eyebrow-accent">Reglas de cobro · CRUD</p>
               <h2 id="tariff-form-title">
                 {isVersion ? "Crear nueva versión" : "Registrar tarifa"}
               </h2>
               <p className="muted">
-                Cada cambio genera una versión nueva y conserva la vigencia
-                anterior.
+                Cada cambio versionado conserva el historial; también puedes editar
+                o eliminar tarifas directamente en la tabla.
               </p>
             </div>
-            {isVersion && <span className="status-badge badge-warning">Editando versión</span>}
+            {isVersion && (
+              <span className="status-badge badge-warning">Editando versión</span>
+            )}
           </div>
 
           <form className="form-grid" onSubmit={submitTariff}>
+            <Field label="Nombre / Categoría" htmlFor="tariff-name">
+              <input
+                id="tariff-name"
+                name="nombre"
+                onChange={updateForm}
+                placeholder="Ej. Carro Hora Diurna"
+                value={form.nombre}
+              />
+            </Field>
             <Field label="Sede" htmlFor="tariff-site">
               <select
                 id="tariff-site"
@@ -284,6 +494,17 @@ export default function TariffsPage() {
                 value={form.valor}
               />
             </Field>
+            <Field label="Tiempo de gracia (min)" htmlFor="tariff-grace">
+              <input
+                id="tariff-grace"
+                min="0"
+                name="tiempo_gracia_min"
+                onChange={updateForm}
+                step="1"
+                type="number"
+                value={form.tiempo_gracia_min}
+              />
+            </Field>
             <Field label="Vigente desde" htmlFor="tariff-start">
               <input
                 id="tariff-start"
@@ -303,10 +524,33 @@ export default function TariffsPage() {
                 value={form.vigente_hasta}
               />
             </Field>
-            <div className="form-actions">
+            <Field label="Estado" htmlFor="tariff-active">
+              <select
+                id="tariff-active"
+                name="activa"
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    activa: event.target.value === "true",
+                  }))
+                }
+                value={String(form.activa)}
+              >
+                <option value="true">Activa</option>
+                <option value="false">Inactiva</option>
+              </select>
+            </Field>
+
+            {liveError && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <span className="field-validation-error">{liveError}</span>
+              </div>
+            )}
+
+            <div className="form-actions" style={{ gridColumn: "1 / -1" }}>
               <button
                 className="button button-primary"
-                disabled={loading || sedes.length === 0}
+                disabled={loading || sedes.length === 0 || Boolean(liveError)}
                 type="submit"
               >
                 {loading
@@ -345,14 +589,15 @@ export default function TariffsPage() {
             <li>
               <span className="rules-bullet" aria-hidden="true" />
               <span>
-                Las versiones anteriores se preservan automáticamente para
-                auditoría histórica.
+                El tiempo de gracia en minutos permite salidas gratuitas antes de
+                iniciar el cobro por fracción.
               </span>
             </li>
             <li>
               <span className="rules-bullet" aria-hidden="true" />
               <span>
-                Deja vacía la fecha final para mantener la tarifa como vigente.
+                Las tarifas sin cobros asociados pueden eliminarse; las usadas en
+                operación pueden desactivarse.
               </span>
             </li>
           </ul>
@@ -420,6 +665,122 @@ export default function TariffsPage() {
           rows={tarifas}
         />
       </section>
+
+      <Modal
+        eyebrow="Actualizar tarifa"
+        isOpen={Boolean(editingTariff)}
+        onClose={() => setEditingTariff(null)}
+        size="lg"
+        subtitle="Modifica categoría, valor, tiempo de gracia o estado de la tarifa seleccionada."
+        title="Editar tarifa"
+      >
+        <form className="form-grid" onSubmit={submitEditTariff}>
+          <Field label="Nombre / Categoría" htmlFor="edit-tariff-name">
+            <input
+              id="edit-tariff-name"
+              name="nombre"
+              onChange={updateEditForm}
+              required
+              value={editForm.nombre}
+            />
+          </Field>
+          <Field label="Valor (COP)" htmlFor="edit-tariff-value">
+            <input
+              id="edit-tariff-value"
+              min="0"
+              name="valor"
+              onChange={updateEditForm}
+              required
+              step="0.01"
+              type="number"
+              value={editForm.valor}
+            />
+          </Field>
+          <Field label="Tiempo de gracia (min)" htmlFor="edit-tariff-grace">
+            <input
+              id="edit-tariff-grace"
+              min="0"
+              name="tiempo_gracia_min"
+              onChange={updateEditForm}
+              required
+              step="1"
+              type="number"
+              value={editForm.tiempo_gracia_min}
+            />
+          </Field>
+          <Field label="Estado" htmlFor="edit-tariff-active">
+            <select
+              id="edit-tariff-active"
+              name="activa"
+              onChange={(event) =>
+                setEditForm((current) => ({
+                  ...current,
+                  activa: event.target.value === "true",
+                }))
+              }
+              value={String(editForm.activa)}
+            >
+              <option value="true">Activa</option>
+              <option value="false">Inactiva</option>
+            </select>
+          </Field>
+          <div className="form-actions" style={{ gridColumn: "1 / -1" }}>
+            <button
+              className="button button-primary"
+              disabled={loading}
+              type="submit"
+            >
+              {loading ? "Actualizando..." : "Guardar cambios"}
+            </button>
+            <button
+              className="button button-secondary"
+              onClick={() => setEditingTariff(null)}
+              type="button"
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        eyebrow="Confirmación requerida"
+        isOpen={Boolean(deletingTariff)}
+        onClose={() => setDeletingTariff(null)}
+        size="md"
+        subtitle="Esta acción elimina permanentemente la tarifa si no tiene cobros asociados."
+        title="Eliminar tarifa"
+      >
+        <div className="modal-stack">
+          <Alert variant="warning">
+            ¿Estás seguro de eliminar la tarifa{" "}
+            <strong>
+              {deletingTariff?.nombre ||
+                `${deletingTariff?.tipo_vehiculo} ${deletingTariff?.franja}`}
+            </strong>{" "}
+            por {formatearMonedaCOP(deletingTariff?.valor || 0)}?
+          </Alert>
+          <div className="form-actions">
+            <button
+              className="button button-danger"
+              disabled={loading}
+              onClick={confirmDeleteTariff}
+              type="button"
+            >
+              {loading ? "Eliminando..." : "Confirmar eliminación"}
+            </button>
+            <button
+              className="button button-secondary"
+              onClick={() => setDeletingTariff(null)}
+              type="button"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <ToastContainer onDismiss={dismissToast} toasts={toasts} />
     </div>
   );
 }

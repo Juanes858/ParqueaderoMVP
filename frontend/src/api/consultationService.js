@@ -1,3 +1,4 @@
+import { normalizarPlaca } from "../utils/plate.js";
 import { apiClient } from "./client.js";
 
 function withQuery(path, filters) {
@@ -23,4 +24,22 @@ export function listCharges(filters) {
     ...filters,
     placa: filters.placa?.trim().toUpperCase(),
   });
+}
+
+export function getDailyRevenue(filters = {}) {
+  return withQuery("/consultas/ingresos-diarios", filters);
+}
+
+export function deleteAccessEvent(eventoId) {
+  return apiClient.delete(`/consultas/eventos/${encodeURIComponent(eventoId)}`);
+}
+
+export function deleteCharge(cobroId) {
+  return apiClient.delete(`/consultas/cobros/${encodeURIComponent(cobroId)}`);
+}
+
+export function resetPlateHistory(placa) {
+  return apiClient.delete(
+    `/consultas/vehiculos/${encodeURIComponent(normalizarPlaca(placa))}`,
+  );
 }

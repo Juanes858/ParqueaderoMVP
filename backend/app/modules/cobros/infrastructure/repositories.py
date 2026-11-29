@@ -22,6 +22,8 @@ class SqlAlchemyCobroRepository:
                 tarifa_id=cobro.tarifa_id,
                 valor=cobro.valor,
                 estado=cobro.estado,
+                codigo_referencia=cobro.codigo_referencia,
+                entrada_en=cobro.entrada_en,
             )
             .on_conflict_do_nothing(
                 constraint=constraints.COBRO_PLACA_SEDE_DIA_UNIQUE,

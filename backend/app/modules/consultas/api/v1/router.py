@@ -1,7 +1,8 @@
 from datetime import date
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -10,13 +11,19 @@ from app.modules.auth.domain.entities import Rol
 from app.modules.consultas.application.schemas import (
     CobroConsultaResponse,
     EventoConsultaResponse,
+    IngresoDiarioResponse,
     PaginaCobrosResponse,
     PaginaEventosResponse,
+    ResumenIngresosDiariosResponse,
 )
 from app.modules.consultas.application.services import (
     EstadoCobro,
     consultar_cobros,
     consultar_eventos,
+    consultar_ingresos_por_dia,
+    eliminar_cobro_con_dependencias,
+    eliminar_evento_acceso,
+    reiniciar_registros_placa,
     total_paginas,
 )
 
@@ -92,3 +99,60 @@ def consultar_cobros_parqueadero(
         page_size=page_size,
         total_pages=total_paginas(total, page_size),
     )
+
+
+@router.get("/ingresos-diarios", response_model=ResumenIngresosDiariosResponse)
+def consultar_recaudo_diario(
+    desde: date | None = None,
+    hasta: date | None = None,
+    db: Session = Depends(get_db),
+) -> ResumenIngresosDiariosResponse:
+    _validar_rango(desde, hasta)
+    items, total_acumulado, total_pagos = consultar_ingresos_por_dia(
+        db,
+        desde=desde,
+        hasta=hasta,
+    )
+    return ResumenIngresosDiariosResponse(
+        items=[IngresoDiarioResponse(**item) for item in items],
+        total_acumulado=total_acumulado,
+        total_pagos=total_pagos,
+    )
+
+
+@router.delete(
+    "/eventos/{evento_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar un evento de acceso",
+)
+def eliminar_evento_consulta(
+    evento_id: UUID,
+    db: Session = Depends(get_db),
+) -> Response:
+    eliminar_evento_acceso(db, evento_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/cobros/{cobro_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar un cobro y sus pagos/pases asociados",
+)
+def eliminar_cobro_consulta(
+    cobro_id: UUID,
+    db: Session = Depends(get_db),
+) -> Response:
+    eliminar_cobro_con_dependencias(db, cobro_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/vehiculos/{placa}",
+    status_code=status.HTTP_200_OK,
+    summary="Reiniciar historial operativo completo de una placa",
+)
+def reiniciar_placa_consulta(
+    placa: str,
+    db: Session = Depends(get_db),
+) -> dict[str, int | str]:
+    return reiniciar_registros_placa(db, placa)

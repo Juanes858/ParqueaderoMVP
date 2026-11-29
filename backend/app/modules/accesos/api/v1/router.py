@@ -23,6 +23,9 @@ from app.core.database import get_db
 from app.modules.accesos.application.entry import RegistrarEntradaUseCase
 from app.modules.accesos.application.services import (
     ValidarSalidaVehiculoUseCase,
+    listar_tarifas_vigentes_operador,
+    listar_vehiculos_activos,
+    obtener_estado_ingreso_activo,
     vehiculo_en_parqueadero,
 )
 from app.modules.accesos.domain.exceptions import (
@@ -35,9 +38,10 @@ from app.modules.accesos.domain.exceptions import (
     IngresoRechazadoError,
     NombreImagenInvalidoError,
     SedeNoEncontradaError,
+    VehiculoYaActivoError,
 )
 from app.modules.accesos.domain.factory import crear_lector_placa
-from app.modules.accesos.domain.placa import PlacaInvalidaError
+from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
 from app.modules.accesos.infrastructure.imagen import (
     eliminar_imagen,
     guardar_imagen,
@@ -53,12 +57,6 @@ from app.modules.configuracion.application.services import (
 
 router = APIRouter(prefix="/accesos", tags=["Accesos"])
 PLACA_COLOMBIANA_PATTERN = r"^(?:[A-Z]{3}\d{3}|[A-Z]{3}\d{2}[A-Z])$"
-
-
-def _normalizar_placa_entrada(value: object) -> object:
-    if isinstance(value, str):
-        return value.strip().upper().replace(" ", "").replace("-", "")
-    return value
 
 
 class EntradaRequest(BaseModel):
@@ -77,7 +75,7 @@ class EntradaRequest(BaseModel):
     @field_validator("placa", mode="before")
     @classmethod
     def normalizar_placa(cls, value: object) -> object:
-        return _normalizar_placa_entrada(value)
+        return ClasificadorPlaca.normalizar_opcional(value)
 
     @field_validator("ocurrido_en")
     @classmethod
@@ -116,7 +114,7 @@ class EntradaSimuladaRequest(BaseModel):
     @field_validator("placa", mode="before")
     @classmethod
     def normalizar_placa(cls, value: object) -> object:
-        return _normalizar_placa_entrada(value)
+        return ClasificadorPlaca.normalizar_opcional(value)
 
     @field_validator("ocurrido_en")
     @classmethod
@@ -141,6 +139,7 @@ class EntradaResponse(BaseModel):
     lectura_manual: bool
     confianza_lpr: float
     foto_url: str | None = None
+    codigo_referencia: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -160,6 +159,7 @@ class EntradaImagenResponse(BaseModel):
     lectura_manual: bool = False
     confianza_lpr: float
     foto_url: str | None = None
+    codigo_referencia: str | None = None
     tipo_movimiento: str = "ENTRADA"
     barrera_abre: bool = True
     motivo: str | None = None
@@ -177,7 +177,7 @@ class SalidaRequest(BaseModel):
     @field_validator("placa", mode="before")
     @classmethod
     def normalizar_placa(cls, value: object) -> object:
-        return _normalizar_placa_entrada(value)
+        return ClasificadorPlaca.normalizar_opcional(value)
 
 
 class SalidaResponse(BaseModel):
@@ -188,6 +188,7 @@ class SalidaResponse(BaseModel):
     registrado_en: datetime
     cobro_id: UUID | None = None
     valor: Decimal | None = None
+    codigo_referencia: str | None = None
 
 
 class CarrilResponse(BaseModel):
@@ -197,8 +198,34 @@ class CarrilResponse(BaseModel):
     sentido: str
 
 
+class VehiculoActivoResponse(BaseModel):
+    placa: str
+    sede_id: UUID
+    sede_nombre: str
+    tipo_vehiculo: str
+    hora_entrada: datetime
+    cobro_id: UUID | None = None
+    codigo_referencia: str | None = None
+    valor: Decimal
+    estado_cobro: str
+    estado_operativo: str
+
+
+class TarifaOperadorResponse(BaseModel):
+    id: UUID
+    sede_id: UUID
+    sede_nombre: str
+    nombre: str
+    tipo_vehiculo: str
+    franja: str
+    valor: Decimal
+    tiempo_gracia_min: int
+    activa: bool
+    vigente_desde: date
+
+
 def _http_error_ingreso(error: Exception) -> HTTPException:
-    if isinstance(error, CupoLlenoError):
+    if isinstance(error, (CupoLlenoError, VehiculoYaActivoError)):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{error.codigo}: {error.mensaje}",
@@ -305,6 +332,35 @@ def listar_carriles(
             sentido=carril.sentido,
         )
         for carril, sede_nombre in filas
+    ]
+
+
+@router.get(
+    "/vehiculos-activos",
+    response_model=list[VehiculoActivoResponse],
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+def consultar_vehiculos_activos(
+    db: Session = Depends(get_db),
+) -> list[VehiculoActivoResponse]:
+    return [
+        VehiculoActivoResponse.model_validate(item)
+        for item in listar_vehiculos_activos(db)
+    ]
+
+
+@router.get(
+    "/tarifas-vigentes",
+    response_model=list[TarifaOperadorResponse],
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+def consultar_tarifas_operador(
+    sede_id: UUID | None = None,
+    db: Session = Depends(get_db),
+) -> list[TarifaOperadorResponse]:
+    return [
+        TarifaOperadorResponse.model_validate(item)
+        for item in listar_tarifas_vigentes_operador(db, sede_id=sede_id)
     ]
 
 
@@ -449,6 +505,7 @@ async def registrar_entrada_por_imagen(
             valor=salida["valor"],
             confianza_lpr=lectura.confianza,
             foto_url=foto_url_respuesta,
+            codigo_referencia=salida["codigo_referencia"],
             tipo_movimiento="SALIDA",
             barrera_abre=salida["barrera_abre"],
             motivo=salida["motivo"],
@@ -499,6 +556,7 @@ async def registrar_entrada_por_imagen(
         lectura_manual=resultado.lectura_manual,
         confianza_lpr=resultado.confianza_lpr,
         foto_url=resultado.foto_url,
+        codigo_referencia=resultado.codigo_referencia,
         tipo_movimiento="ENTRADA",
         barrera_abre=True,
         motivo=(
@@ -519,6 +577,21 @@ def registrar_entrada_simulada(
     payload: EntradaSimuladaRequest,
     db: Session = Depends(get_db),
 ) -> EntradaResponse:
+    if payload.placa is not None:
+        carril = db.get(Carril, payload.carril_id)
+        if carril is not None:
+            if carril.sentido != "ENTRADA":
+                raise _http_error_ingreso(CarrilNoEsEntradaError())
+            activo = obtener_estado_ingreso_activo(db, payload.placa, carril.sede_id)
+            if activo is not None:
+                raise _http_error_ingreso(
+                    VehiculoYaActivoError(
+                        placa=activo["placa"] or payload.placa,
+                        hora_entrada=activo["hora_entrada"],
+                        codigo_referencia=activo["codigo_referencia"],
+                    )
+                )
+
     configuracion = obtener_configuracion_operativa(db)
     lector = crear_lector_placa(
         settings.lpr_reader_type,
@@ -548,6 +621,7 @@ def registrar_entrada_simulada(
         SedeNoEncontradaError,
         TarifaNoConfiguradaError,
         CupoLlenoError,
+        VehiculoYaActivoError,
     ) as error:
         raise _http_error_ingreso(error) from error
     return EntradaResponse.model_validate(resultado)

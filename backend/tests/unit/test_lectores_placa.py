@@ -59,3 +59,15 @@ def test_image_reader_normalizes_plate_with_spaces_or_hyphens() -> None:
     result = LectorImagenSimulado("abc-123_0.95.jpg").leer()
 
     assert result == LecturaPlaca(placa="ABC123", confianza=0.95)
+
+
+def test_image_reader_accepts_plate_filename_without_confidence_suffix() -> None:
+    result = LectorImagenSimulado("XYZ789.png").leer()
+
+    assert result == LecturaPlaca(placa="XYZ789", confianza=0.95)
+
+
+def test_image_reader_accepts_explicit_plate_regardless_of_filename() -> None:
+    result = LectorImagenSimulado("foto_camara.jpg", placa_simulada="def-456").leer()
+
+    assert result == LecturaPlaca(placa="DEF456", confianza=0.98)

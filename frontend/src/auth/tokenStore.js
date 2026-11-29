@@ -1,8 +1,39 @@
 const ACCESS_TOKEN_KEY = "access_token";
-let accessToken =
-  typeof window === "undefined"
-    ? null
-    : window.sessionStorage.getItem(ACCESS_TOKEN_KEY);
+
+function safeReadStorage(key) {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(key, value) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    // Almacenamiento restringido o cuota llena: mantener token en memoria.
+  }
+}
+
+function safeRemoveStorage(key) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignorar error si sessionStorage no está disponible.
+  }
+}
+
+let accessToken = safeReadStorage(ACCESS_TOKEN_KEY);
 const listeners = new Set();
 
 function notifyListeners() {
@@ -17,24 +48,18 @@ export function getAccessToken() {
 
 export function setAccessToken(token) {
   accessToken = token;
-  if (typeof window !== "undefined") {
-    window.sessionStorage.setItem(ACCESS_TOKEN_KEY, token);
-  }
+  safeWriteStorage(ACCESS_TOKEN_KEY, token);
   notifyListeners();
 }
 
 export function clearAccessToken() {
   if (accessToken === null) {
-    if (typeof window !== "undefined") {
-      window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-    }
+    safeRemoveStorage(ACCESS_TOKEN_KEY);
     return;
   }
 
   accessToken = null;
-  if (typeof window !== "undefined") {
-    window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-  }
+  safeRemoveStorage(ACCESS_TOKEN_KEY);
   notifyListeners();
 }
 

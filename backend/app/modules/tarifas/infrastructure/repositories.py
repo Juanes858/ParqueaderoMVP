@@ -24,6 +24,7 @@ class SqlAlchemyTarifaRepository:
                 Tarifa.sede_id == sede_id,
                 Tarifa.tipo_vehiculo == tipo_vehiculo,
                 Tarifa.franja == franja,
+                Tarifa.activa.is_(True),
                 Tarifa.vigente_desde <= dia_operativo,
                 (Tarifa.vigente_hasta.is_(None))
                 | (Tarifa.vigente_hasta >= dia_operativo),

@@ -435,3 +435,220 @@ def test_consultations_reject_invalid_date_ranges_and_page_sizes(
         headers=headers,
     )
     assert invalid_page_size.status_code == 422
+
+
+def test_admin_tariff_full_crud_edit_and_delete(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede()
+    db_session.add(sede)
+    db_session.flush()
+    token = _token(client, administrator=True)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/tarifas/",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Carro Hora Base",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "12000",
+            "tiempo_gracia_min": 15,
+            "activa": True,
+            "vigente_desde": "2026-03-10",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    tarifa_id = created.json()["id"]
+    assert created.json()["nombre"] == "Carro Hora Base"
+    assert created.json()["tiempo_gracia_min"] == 15
+
+    updated = client.put(
+        f"/tarifas/{tarifa_id}",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Carro Hora Editada",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "13500",
+            "tiempo_gracia_min": 10,
+            "activa": False,
+            "vigente_desde": "2026-03-10",
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["nombre"] == "Carro Hora Editada"
+    assert updated.json()["activa"] is False
+
+    deleted = client.delete(f"/tarifas/{tarifa_id}", headers=headers)
+    assert deleted.status_code == 204
+    assert db_session.get(Tarifa, tarifa_id) is None
+
+    invalida = client.post(
+        "/tarifas/",
+        json={
+            "sede_id": str(sede.id),
+            "nombre": "Tarifa Cero",
+            "tipo_vehiculo": "CARRO",
+            "franja": "DIURNA",
+            "valor": "0",
+            "tiempo_gracia_min": 0,
+            "activa": True,
+            "vigente_desde": "2026-03-10",
+        },
+        headers=headers,
+    )
+    assert invalida.status_code == 422
+
+
+def test_admin_daily_revenue_summary_aggregates_payments_by_day(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    from app.modules.pagos.infrastructure.models import Pago
+
+    sede = _new_sede()
+    db_session.add(sede)
+    db_session.flush()
+    db_session.add(Vehiculo(placa="REV123", tipo="CARRO"))
+    tarifa = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("15000"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    cobro_1 = Cobro(
+        placa="REV123",
+        sede_id=sede.id,
+        dia_operativo=date(2026, 3, 10),
+        tarifa_id=tarifa.id,
+        valor=Decimal("15000"),
+        estado="PAGADO",
+    )
+    cobro_2 = Cobro(
+        placa="REV123",
+        sede_id=sede.id,
+        dia_operativo=date(2026, 3, 11),
+        tarifa_id=tarifa.id,
+        valor=Decimal("20000"),
+        estado="PAGADO",
+    )
+    db_session.add_all([cobro_1, cobro_2])
+    db_session.flush()
+    db_session.add_all(
+        [
+            Pago(
+                cobro_id=cobro_1.id,
+                medio="EFECTIVO",
+                valor=Decimal("15000"),
+                referencia_pasarela="PAY-1001",
+                pagado_en=datetime(2026, 3, 10, 15, 0, tzinfo=UTC),
+            ),
+            Pago(
+                cobro_id=cobro_2.id,
+                medio="EFECTIVO",
+                valor=Decimal("20000"),
+                referencia_pasarela="PAY-1002",
+                pagado_en=datetime(2026, 3, 11, 16, 0, tzinfo=UTC),
+            ),
+        ]
+    )
+    db_session.flush()
+    token = _token(client, administrator=True)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get(
+        "/consultas/ingresos-diarios",
+        params={"desde": "2026-03-10", "hasta": "2026-03-11"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_pagos"] == 2
+    assert Decimal(body["total_acumulado"]) == Decimal("35000.00")
+    assert len(body["items"]) == 2
+    assert body["items"][0]["dia"] == "2026-03-11"
+    assert Decimal(body["items"][0]["total_ingresado"]) == Decimal("20000.00")
+
+
+def test_admin_can_delete_consultation_records_and_reset_plate(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    from app.modules.pagos.infrastructure.models import Pago
+    from app.modules.pases.infrastructure.models import Pase
+
+    sede = _new_sede()
+    db_session.add(sede)
+    db_session.flush()
+    carril = Carril(sede_id=sede.id, sentido="ENTRADA")
+    db_session.add(carril)
+    db_session.add(Vehiculo(placa="RST123", tipo="CARRO"))
+    db_session.flush()
+    tarifa = _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("12000"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    evento = EventoAcceso(
+        id=uuid4(),
+        placa="RST123",
+        carril_id=carril.id,
+        ocurrido_en=datetime(2026, 3, 10, 14, 0, tzinfo=UTC),
+        confianza_lpr=0.99,
+        lectura_manual=False,
+    )
+    cobro = Cobro(
+        placa="RST123",
+        sede_id=sede.id,
+        dia_operativo=date(2026, 3, 10),
+        tarifa_id=tarifa.id,
+        valor=Decimal("12000"),
+        estado="PAGADO",
+    )
+    db_session.add_all([evento, cobro])
+    db_session.flush()
+    pago = Pago(
+        cobro_id=cobro.id,
+        medio="EFECTIVO",
+        valor=Decimal("12000"),
+        referencia_pasarela="PAY-8888",
+        pagado_en=datetime(2026, 3, 10, 15, 0, tzinfo=UTC),
+    )
+    pase = Pase(
+        cobro_id=cobro.id,
+        dia_operativo=date(2026, 3, 10),
+        placa="RST123",
+        sede_id=sede.id,
+        vigente_desde=datetime(2026, 3, 10, 15, 0, tzinfo=UTC),
+        vigente_hasta=datetime(2026, 3, 11, 6, 0, tzinfo=UTC),
+    )
+    db_session.add_all([pago, pase])
+    db_session.flush()
+
+    op_token = _token(client, administrator=False)
+    forbidden = client.delete(
+        "/consultas/vehiculos/RST123",
+        headers={"Authorization": f"Bearer {op_token}"},
+    )
+    assert forbidden.status_code == 403
+
+    admin_token = _token(client, administrator=True)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    deleted = client.delete("/consultas/vehiculos/rst-123", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["placa"] == "RST123"
+    assert deleted.json()["eventos_eliminados"] == 1
+    assert deleted.json()["cobros_eliminados"] == 1
+    assert deleted.json()["pases_eliminados"] == 1
+    assert deleted.json()["pagos_eliminados"] == 1
+    assert db_session.get(Vehiculo, "RST123") is None
