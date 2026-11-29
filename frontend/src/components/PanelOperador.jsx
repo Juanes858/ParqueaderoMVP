@@ -140,6 +140,103 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
     };
   }, [accessToken, token]);
 
+  const cargarCarriles = useCallback(async (tokenAcceso) => {
+    setCargandoCarriles(true);
+    setErrorCarriles("");
+    try {
+      const resultado = await listCarriles(tokenAcceso);
+      if (!Array.isArray(resultado)) {
+        throw new Error("La API devolvió un catálogo de carriles inválido.");
+      }
+      setCarriles(resultado);
+      setCarrilEntradaId((seleccionActual) =>
+        resultado.some(
+          (carril) =>
+            carril.id === seleccionActual && carril.sentido === "ENTRADA",
+        )
+          ? seleccionActual
+          : (resultado.find((carril) => carril.sentido === "ENTRADA")?.id ?? ""),
+      );
+      setCarrilSalidaId((seleccionActual) =>
+        resultado.some(
+          (carril) =>
+            carril.id === seleccionActual && carril.sentido === "SALIDA",
+        )
+          ? seleccionActual
+          : (resultado.find((carril) => carril.sentido === "SALIDA")?.id ?? ""),
+      );
+    } catch (error) {
+      setCarriles([]);
+      setErrorCarriles(
+        error.message || "No fue posible consultar los carriles configurados.",
+      );
+    } finally {
+      setCargandoCarriles(false);
+    }
+  }, []);
+
+  const cargarCobrosPendientes = useCallback(async (tokenAcceso) => {
+    setCargandoCobros(true);
+    setErrorCobros("");
+    try {
+      const resultado = await listPendingPayments(tokenAcceso);
+      if (!Array.isArray(resultado)) {
+        throw new Error("La API devolvió una lista de cobros inválida.");
+      }
+      setCobrosPendientes(resultado);
+      setCobroSeleccionadoId((seleccionActual) =>
+        resultado.some((cobro) => cobro.cobro_id === seleccionActual)
+          ? seleccionActual
+          : (resultado[0]?.cobro_id ?? ""),
+      );
+    } catch (error) {
+      setCobrosPendientes([]);
+      setErrorCobros(
+        error.message || "No fue posible consultar los cobros pendientes.",
+      );
+    } finally {
+      setCargandoCobros(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (accessToken) {
+      void cargarCarriles(accessToken);
+      void cargarCobrosPendientes(accessToken);
+    }
+  }, [accessToken, cargarCarriles, cargarCobrosPendientes]);
+
+  const carrilesEntrada = carriles.filter(
+    (carril) => carril.sentido === "ENTRADA",
+  );
+  const carrilEntrada =
+    carrilesEntrada.find((carril) => carril.id === carrilEntradaId) ?? null;
+  const carrilesSalida = carriles.filter(
+    (carril) =>
+      carril.sentido === "SALIDA" &&
+      (!carrilEntrada || carril.sede_id === carrilEntrada.sede_id),
+  );
+  const carrilSalida =
+    carrilesSalida.find((carril) => carril.id === carrilSalidaId) ?? null;
+  const carrilesConfigurados = carrilEntrada !== null && carrilSalida !== null;
+  const cobroSeleccionado =
+    cobrosPendientes.find(
+      (cobro) => cobro.cobro_id === cobroSeleccionadoId,
+    ) ?? null;
+  const valorCobroSeleccionado = Number(
+    cobroSeleccionado?.valor ?? operacion.valorPagar,
+  );
+  const errorConfiguracionCarriles =
+    !cargandoCarriles && !errorCarriles && (token.trim() || accessToken)
+      ? !carrilEntrada
+        ? "No hay un carril de entrada disponible para operar."
+        : carrilesSalida.length === 0
+          ? "No hay un carril de salida en la sede seleccionada."
+        : !carrilSalida
+          ? "Selecciona un carril de salida de la misma sede."
+          : ""
+      : "";
+
   async function llamarApi(url, body) {
     setCargando(true);
     setErrorApi("");
@@ -215,7 +312,8 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
       return;
     }
 
-    const tieneCobroPendiente = data.cobro_creado && Number(data.valor || 0) > 0;
+    const tieneCobroPendiente =
+      Boolean(data.cobro_id) && Number(data.valor || 0) > 0;
     setMostrarManual(false);
     setPlacaInput(data.placa);
     setOperacion({
@@ -231,6 +329,7 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
         ? `Ingreso autorizado para ${data.placa} con pase vigente.`
         : `Ingreso registrado (${data.franja}).`,
     });
+    void cargarCobrosPendientes(token);
   }
 
   async function manejarCargaImagen(imagen = imagenEntrada) {
@@ -377,7 +476,10 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
     setMostrarManual(false);
     setPlacaInput(data.placa);
     setOperacion({
-      estado: data.cobro_creado ? "COBRO_PENDIENTE" : "BARRERA_ABIERTA",
+      estado:
+        data.cobro_id && Number(data.valor || 0) > 0
+          ? "COBRO_PENDIENTE"
+          : "BARRERA_ABIERTA",
       placa: data.placa,
       confianza: 1.0,
       tipoVehiculo: clasificarTipoVehiculo(data.placa),
@@ -387,6 +489,7 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
       barreraAbierta: true,
       motivoBarrera: `Lectura manual confirmada para ${data.placa}.`,
     });
+    void cargarCobrosPendientes(token);
   }
 
   async function manejarSalida(e) {
@@ -440,8 +543,8 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
 
   async function manejarPagoEfectivo(e) {
     e.preventDefault();
-    if (!operacion.cobroId) {
-      setErrorApi("No hay un cobro pendiente asociado para registrar pago.");
+    if (!cobroSeleccionadoId) {
+      setErrorApi("Selecciona un cobro pendiente para registrar el pago.");
       return;
     }
     const { data } = await llamarApi("/pagos/efectivo", {
@@ -450,13 +553,22 @@ export function PanelOperador({ estadoInicial = null, accessToken = "" }) {
     });
     if (!data) return;
 
+    const cobroPagado = cobrosPendientes.find(
+      (cobro) => cobro.cobro_id === cobroSeleccionadoId,
+    );
     setOperacion((prev) => ({
       ...prev,
       estado: "PAGADO",
+      placa: cobroPagado?.placa ?? prev.placa,
+      cobroId: null,
       valorPagar: Number(data.valor_pagado || prev.valorPagar),
       barreraAbierta: true,
       motivoBarrera: `Pago en efectivo confirmado (${data.referencia_pago}). Salida autorizada.`,
     }));
+    setCobrosPendientes((actuales) =>
+      actuales.filter((cobro) => cobro.cobro_id !== cobroSeleccionadoId),
+    );
+    setCobroSeleccionadoId("");
     setReferenciaPago("");
   }
 
