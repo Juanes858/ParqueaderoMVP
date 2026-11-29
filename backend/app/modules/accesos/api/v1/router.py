@@ -46,7 +46,11 @@ from app.modules.accesos.domain.exceptions import (
     SinCuposConfiguradosError,
 )
 from app.modules.accesos.domain.factory import crear_lector_placa
-from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
+from app.modules.accesos.domain.placa import (
+    PLACA_COLOMBIANA_PATTERN,
+    ClasificadorPlaca,
+    PlacaInvalidaError,
+)
 from app.modules.accesos.infrastructure.imagen import (
     eliminar_imagen,
     guardar_imagen,
@@ -61,7 +65,12 @@ from app.modules.configuracion.application.services import (
 )
 
 router = APIRouter(prefix="/accesos", tags=["Accesos"])
-PLACA_COLOMBIANA_PATTERN = r"^(?:[A-Z]{3}\d{3}|[A-Z]{3}\d{2}[A-Z])$"
+
+
+def _validar_instante_con_zona(value: datetime | None) -> datetime | None:
+    if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+        raise ValueError("ocurrido_en debe incluir zona horaria.")
+    return value
 
 
 class EntradaRequest(BaseModel):
@@ -72,7 +81,14 @@ class EntradaRequest(BaseModel):
         json_schema_extra={"example": "ABC123"},
     )
     carril_id: UUID
-    ocurrido_en: datetime
+    ocurrido_en: datetime | None = Field(
+        default=None,
+        description=(
+            "Instante del evento con zona horaria. Si se omite, el servidor usa "
+            "el reloj del servidor inyectado."
+        ),
+        examples=["2026-03-10T08:00:00-05:00"],
+    )
     confianza_lpr: float = Field(default=1.0, ge=0, le=1)
     lectura_manual: bool = False
     foto_url: str | None = None
@@ -84,10 +100,8 @@ class EntradaRequest(BaseModel):
 
     @field_validator("ocurrido_en")
     @classmethod
-    def exigir_instante_con_zona(cls, value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("ocurrido_en debe incluir zona horaria.")
-        return value
+    def exigir_instante_con_zona(cls, value: datetime | None) -> datetime | None:
+        return _validar_instante_con_zona(value)
 
 
 class EntradaSimuladaRequest(BaseModel):
@@ -98,7 +112,7 @@ class EntradaSimuladaRequest(BaseModel):
     )
     ocurrido_en: datetime | None = Field(
         default=None,
-        description="Instante de la lectura; si se omite, usa la hora actual.",
+        description="Instante de la lectura; si se omite, usa la hora del servidor.",
         examples=["2026-03-10T08:00:00-05:00"],
     )
     placa: str | None = Field(
@@ -124,9 +138,7 @@ class EntradaSimuladaRequest(BaseModel):
     @field_validator("ocurrido_en")
     @classmethod
     def exigir_instante_con_zona(cls, value: datetime | None) -> datetime | None:
-        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-            raise ValueError("ocurrido_en debe incluir zona horaria.")
-        return value
+        return _validar_instante_con_zona(value)
 
 
 class EntradaResponse(BaseModel):
@@ -418,11 +430,13 @@ _SALIDA_ERROR_RESPONSES = {
 def registrar_entrada(
     payload: EntradaRequest,
     db: Session = Depends(get_db),
+    clock: Clock = Depends(get_clock),
 ) -> EntradaResponse:
     configuracion = obtener_configuracion_operativa(db)
     try:
         resultado = RegistrarEntradaUseCase(
             db,
+            clock=clock,
             confidence_threshold=configuracion.lpr_confidence_threshold,
             operating_periods=configuracion.operating_periods,
         ).ejecutar(
@@ -630,6 +644,7 @@ async def registrar_entrada_por_imagen(
 def registrar_entrada_simulada(
     payload: EntradaSimuladaRequest,
     db: Session = Depends(get_db),
+    clock: Clock = Depends(get_clock),
 ) -> EntradaResponse:
     configuracion = obtener_configuracion_operativa(db)
     lector = crear_lector_placa(
@@ -641,6 +656,7 @@ def registrar_entrada_simulada(
     try:
         resultado = RegistrarEntradaUseCase(
             db,
+            clock=clock,
             confidence_threshold=configuracion.lpr_confidence_threshold,
             operating_periods=configuracion.operating_periods,
         ).ejecutar_con_lector(

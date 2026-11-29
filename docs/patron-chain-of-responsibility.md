@@ -21,12 +21,15 @@ los validadores existentes.
 
 La cadena predeterminada ejecuta:
 
-1. `ValidadorConfianza`: rechaza la lectura si su confianza es menor al umbral
-   configurado y no es una lectura manual.
-2. `ValidadorCupo`: no rechaza ingresos; la validación real corresponde a
-   HU-13.
-3. `ValidadorPaseVigente`: recibe el estado del pase en el contexto, pero no
-   rechaza ingresos en HU-06.
+1. `ValidadorConfianza`: rechaza la lectura con `CONFIANZA_LPR_INSUFICIENTE` si su
+   confianza es menor al umbral configurado y no es una lectura manual.
+2. `ValidadorAntiPassback`: rechaza con `PLACA_YA_DENTRO` si la placa ya se
+   encuentra dentro de la sede (último evento en carril `ENTRADA`).
+3. `ValidadorCupo`: distingue entre sede sin cupos configurados
+   (`SIN_CUPOS_CONFIGURADOS`) y ocupación real completa (`CUPO_LLENO`), salvo si
+   el vehículo ya cuenta con pase vigente del día.
+4. `ValidadorPaseVigente`: informa en el contexto si el vehículo posee pase
+   vigente para evitar doble cobro en reingresos del mismo día operativo.
 
 ## Cómo agregar un validador
 

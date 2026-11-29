@@ -11,7 +11,7 @@ from app.core.clock import Clock, SystemClock
 from app.core.config import build_operating_day_configuration
 from app.core.operating_day import OperatingDayService, OperatingPeriod
 from app.modules.accesos.domain.exceptions import PlacaNoEstaDentroError
-from app.modules.accesos.domain.placa import ClasificadorPlaca, PlacaInvalidaError
+from app.modules.accesos.domain.placa import ClasificadorPlaca
 from app.modules.accesos.infrastructure.models import (
     Carril,
     EventoAcceso,
@@ -29,13 +29,6 @@ from app.modules.cobros.infrastructure.repositories import SqlAlchemyCobroReposi
 from app.modules.pases.infrastructure.repositories import SqlAlchemyPaseRepository
 from app.modules.tarifas.infrastructure.models import Tarifa
 from app.modules.tarifas.infrastructure.repositories import SqlAlchemyTarifaRepository
-
-
-def _normalizar_placa_segura(placa: str) -> str:
-    try:
-        return ClasificadorPlaca.normalizar(placa)
-    except PlacaInvalidaError:
-        return placa.strip().upper().replace(" ", "").replace("-", "")
 
 
 def listar_vehiculos_dentro_de_sede(
@@ -64,7 +57,8 @@ def listar_vehiculos_dentro_de_sede(
     if tipo_vehiculo is not None:
         query = query.filter(Vehiculo.tipo == tipo_vehiculo.upper())
     if placa is not None:
-        query = query.filter(EventoAcceso.placa == _normalizar_placa_segura(placa))
+        placa_norm = str(ClasificadorPlaca.normalizar_opcional(placa))
+        query = query.filter(EventoAcceso.placa == placa_norm)
 
     filas = query.order_by(
         EventoAcceso.ocurrido_en.asc(),
@@ -237,7 +231,7 @@ class ValidarSalidaVehiculoUseCase:
         foto_url: str | None = None,
         confianza_lpr: float = 1.0,
     ) -> dict[str, UUID | Decimal | bool | str | datetime | None]:
-        placa = placa.strip().upper()
+        placa = ClasificadorPlaca.normalizar(placa)
 
         carril = self.db.query(Carril).filter(Carril.id == carril_id).first()
         if not carril:

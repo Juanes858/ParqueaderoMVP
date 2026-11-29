@@ -29,7 +29,9 @@ def consultar_eventos(
 ) -> tuple[list[EventoAcceso], int]:
     query = db.query(EventoAcceso)
     if placa:
-        query = query.filter(EventoAcceso.placa == placa.strip().upper())
+        query = query.filter(
+            EventoAcceso.placa == str(ClasificadorPlaca.normalizar_opcional(placa))
+        )
     zone = ZoneInfo(settings.operating_timezone)
     if desde is not None:
         inicio = datetime.combine(desde, time.min, tzinfo=zone)
@@ -60,7 +62,9 @@ def consultar_cobros(
 ) -> tuple[list[Cobro], int]:
     query: Query = db.query(Cobro)
     if placa:
-        query = query.filter(Cobro.placa == placa.strip().upper())
+        query = query.filter(
+            Cobro.placa == str(ClasificadorPlaca.normalizar_opcional(placa))
+        )
     if desde is not None:
         query = query.filter(Cobro.dia_operativo >= desde)
     if hasta is not None:

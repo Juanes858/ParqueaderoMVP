@@ -89,3 +89,18 @@ docker compose up --build -d
 La captura de Swagger debe adjuntarse al PR tras la verificación visual. No se
 incluye aquí un diagrama generado: el diagrama State queda pendiente de elaborar
 por el grupo.
+
+
+## Validación por código de referencia (AUD-04) y deuda en salida (AUD-01)
+
+- `Cobro` genera un `codigo_referencia` único (`REF-` + 8 caracteres sin
+  ambiguos, restricción `uq_cobro_codigo_referencia`).
+- `POST /pagos/validar` recibe `{"codigo_referencia": "REF-XXXXXXXX"}`, valida
+  idempotencia/estado y emite el `Pago` y `Pase` diario vigente. Devuelve
+  `404 REFERENCIA_NO_ENCONTRADA` si no existe o `409 REFERENCIA_YA_USADA` si ya
+  fue utilizado.
+- En `ValidarSalidaVehiculoUseCase`, cualquier cobro `PENDIENTE` previo para esa
+  placa y sede bloquea la salida (`RN-06`). Si un carro cruza las `06:00` sin
+  pase vigente ni cobro del día operativo actual (`S-05`), genera el cobro
+  `PENDIENTE` del nuevo día operativo y rechaza la salida hasta que se valide su
+  pago.
