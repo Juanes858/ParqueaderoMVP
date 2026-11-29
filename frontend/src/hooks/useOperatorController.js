@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import {
   listActiveVehicles,
   registerEntryByImage,
+  registerExit,
+  registerSimulatedEntry,
 } from "../api/accessService.js";
 import { listCarriles } from "../api/carrilService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
-import { getAccessToken } from "../auth/tokenStore.js";
+import { AuthContext } from "../auth/authContext.js";
 import {
   clasificarTipoVehiculo,
   construirMensajeVehiculoActivo,
@@ -47,53 +49,11 @@ function describirTipoVehiculo(placa) {
   return "VEHICULO";
 }
 
-function formatearMensajeErrorApi(body, statusCode) {
-  if (typeof body?.detail === "string" && body.detail.trim()) {
-    return body.detail;
-  }
-  if (Array.isArray(body?.detail)) {
-    const joined = body.detail
-      .map((item) => item?.msg)
-      .filter(Boolean)
-      .join("; ");
-    if (joined) return joined;
-  }
-  return `Error ${statusCode} al comunicarse con la API.`;
-}
-
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
-
-async function postOperacionApi(endpoint, body, accessToken) {
-  const token = accessToken || getAccessToken();
-  const headers = { "Content-Type": "application/json" };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  const url = `${API_BASE_URL}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
-  let parsed = null;
-  try {
-    parsed = await response.json();
-  } catch {
-    parsed = null;
-  }
-  if (!response.ok) {
-    const error = new Error(formatearMensajeErrorApi(parsed, response.status));
-    error.status = response.status;
-    error.detail = parsed?.detail;
-    throw error;
-  }
-  return parsed;
-}
-
 export function useOperatorController({
-  accessToken,
   estadoInicial = PANEL_INICIAL,
 } = {}) {
+  const auth = useContext(AuthContext);
+  const sesionActiva = Boolean(auth?.isAuthenticated && auth?.accessToken);
   const { toasts, showToast, dismissToast } = useToast();
 
   const [carrilesEntrada, setCarrilesEntrada] = useState([]);
@@ -135,7 +95,7 @@ export function useOperatorController({
     setCargandoDatos(true);
     try {
       const [carriles, activos, tarifas] = await Promise.all([
-        listCarriles(accessToken),
+        listCarriles(),
         listActiveVehicles(),
         listOperatorTariffs(),
       ]);
@@ -183,14 +143,14 @@ export function useOperatorController({
     } finally {
       setCargandoDatos(false);
     }
-  }, [accessToken]);
+  }, []);
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!sesionActiva) {
       return;
     }
     void cargarDatosOperativos();
-  }, [accessToken, cargarDatosOperativos]);
+  }, [sesionActiva, cargarDatosOperativos]);
 
   const refrescarVehiculosActivos = useCallback(async () => {
     try {
@@ -303,6 +263,83 @@ export function useOperatorController({
     [showToast],
   );
 
+  const aplicarErrorOperacion = useCallback(
+    (requestError, { fallbackMessage, placaDetectada = "" } = {}) => {
+      const codigo =
+        requestError?.codigo ?? requestError?.detail?.codigo ?? null;
+      const msg =
+        requestError?.mensaje ??
+        requestError?.detail?.mensaje ??
+        requestError?.message ??
+        fallbackMessage;
+
+      if (codigo === "CUPO_LLENO" || codigo === "SIN_CUPOS_CONFIGURADOS") {
+        setPanel((actual) => ({
+          ...actual,
+          estado: "LLENO",
+          placa: placaDetectada || actual.placa,
+          barreraAbierta: false,
+          requiereManual: false,
+          motivoBarrera: msg,
+          error: msg,
+        }));
+        setMensajeError(msg);
+        showToast({
+          variant: "error",
+          title:
+            codigo === "SIN_CUPOS_CONFIGURADOS"
+              ? "Sin cupos configurados"
+              : "Parqueadero lleno",
+          message: msg,
+        });
+        return;
+      }
+
+      if (codigo === "CONFIANZA_LPR_INSUFICIENTE") {
+        if (placaDetectada) {
+          setPlacaManual(placaDetectada);
+        }
+        setPanel((actual) => ({
+          ...actual,
+          estado: "BAJA_CONFIANZA",
+          placa: placaDetectada || actual.placa,
+          requiereManual: true,
+          barreraAbierta: false,
+          motivoBarrera: msg,
+          error: msg,
+        }));
+        setMensajeError(msg);
+        showToast({
+          variant: "warning",
+          title: "Validación manual requerida",
+          message: msg,
+        });
+        return;
+      }
+
+      setPanel((actual) => ({
+        ...actual,
+        placa: placaDetectada || actual.placa,
+        barreraAbierta: false,
+        requiereManual: false,
+        motivoBarrera: msg,
+        error: msg,
+      }));
+      setMensajeError(msg);
+      showToast({
+        variant: "error",
+        title:
+          codigo === "PLACA_YA_DENTRO"
+            ? "Vehículo ya dentro"
+            : codigo === "PLACA_NO_ESTA_DENTRO"
+              ? "Vehículo no está dentro"
+              : "Operación rechazada",
+        message: msg,
+      });
+    },
+    [showToast],
+  );
+
   const registrarEntradaManual = useCallback(
     async ({ placa: placaEntrada, confianza: confianzaEntrada } = {}) => {
       limpiarMensajes();
@@ -353,11 +390,7 @@ export function useOperatorController({
           confianza_lpr: Number(confianzaEntrada ?? confianza),
         };
 
-        const data = await postOperacionApi(
-          "/accesos/entrada/simulada",
-          payload,
-          accessToken,
-        );
+        const data = await registerSimulatedEntry(payload);
         aplicarResultadoEntrada(data, {
           confianzaFallback: Number(confianzaEntrada ?? confianza),
           tituloToast: "Ingreso registrado",
@@ -366,19 +399,17 @@ export function useOperatorController({
         await refrescarVehiculosActivos();
         return true;
       } catch (requestError) {
-        const msg =
-          requestError?.message ||
-          "No fue posible registrar el ingreso del vehículo.";
-        setMensajeError(msg);
-        setPanel((actual) => ({ ...actual, error: msg }));
-        showToast({ variant: "error", title: "Error en ingreso", message: msg });
+        aplicarErrorOperacion(requestError, {
+          fallbackMessage: "No fue posible registrar el ingreso del vehículo.",
+          placaDetectada: placaObjetivo,
+        });
         return false;
       } finally {
         setCargando(false);
       }
     },
     [
-      accessToken,
+      aplicarErrorOperacion,
       aplicarResultadoEntrada,
       buscarVehiculoActivo,
       carrilEntradaId,
@@ -471,36 +502,12 @@ export function useOperatorController({
         }
         await refrescarVehiculosActivos();
       } catch (requestError) {
-        const detail = String(requestError?.detail || "");
-        const esBajaConfianza =
-          detail.toUpperCase().includes("CONFIANZA_LPR_INSUFICIENTE") ||
-          String(requestError?.message || "")
-            .toLowerCase()
-            .includes("confianza");
-
-        if (esBajaConfianza) {
-          const placaDetectada =
-            normalizarPlaca(overrides.placaSimulada ?? placa) ||
-            extraerPlacaDesdeNombreArchivo(archivo.name);
-          setPlacaManual(placaDetectada);
-          setPanel((actual) => ({
-            ...actual,
-            estado: "BAJA_CONFIANZA",
-            placa: placaDetectada || actual.placa,
-            requiereManual: true,
-            barreraAbierta: false,
-            motivoBarrera: "Lectura LPR con baja confianza. Valida manualmente.",
-          }));
-        }
-
-        const msg =
-          requestError?.message ||
-          "No fue posible procesar la imagen del vehículo.";
-        setMensajeError(msg);
-        showToast({
-          variant: esBajaConfianza ? "warning" : "error",
-          title: esBajaConfianza ? "Validación manual requerida" : "Error al leer imagen",
-          message: msg,
+        const placaDetectada =
+          normalizarPlaca(overrides.placaSimulada ?? placa) ||
+          extraerPlacaDesdeNombreArchivo(archivo.name);
+        aplicarErrorOperacion(requestError, {
+          fallbackMessage: "No fue posible procesar la imagen del vehículo.",
+          placaDetectada,
         });
       } finally {
         setCargando(false);
@@ -510,6 +517,7 @@ export function useOperatorController({
       }
     },
     [
+      aplicarErrorOperacion,
       aplicarResultadoEntrada,
       carrilEntradaId,
       carrilSalidaId,
@@ -552,14 +560,10 @@ export function useOperatorController({
 
       setCargando(true);
       try {
-        const data = await postOperacionApi(
-          "/accesos/salida",
-          {
-            placa: limpia,
-            carril_id: carrilSalidaId,
-          },
-          accessToken,
-        );
+        const data = await registerExit({
+          placa: limpia,
+          carril_id: carrilSalidaId,
+        });
         const abre = Boolean(data.barrera_abre);
         setPanel((actual) => ({
           ...actual,
@@ -602,18 +606,17 @@ export function useOperatorController({
         await refrescarVehiculosActivos();
         return data;
       } catch (requestError) {
-        const msg =
-          requestError?.message ||
-          "No fue posible validar la salida del vehículo.";
-        setMensajeError(msg);
-        showToast({ variant: "error", title: "Error de salida", message: msg });
+        aplicarErrorOperacion(requestError, {
+          fallbackMessage: "No fue posible validar la salida del vehículo.",
+          placaDetectada: limpia,
+        });
         return null;
       } finally {
         setCargando(false);
       }
     },
     [
-      accessToken,
+      aplicarErrorOperacion,
       carrilSalidaId,
       limpiarMensajes,
       panel.placa,
