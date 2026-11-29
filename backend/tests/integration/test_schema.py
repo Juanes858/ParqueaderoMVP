@@ -8,10 +8,12 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
+from alembic.config import Config as AlembicConfig
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from alembic import command as alembic_command
 from app.modules.accesos.infrastructure.models import Carril, Sede, Vehiculo
 from app.modules.auth.domain.entities import Rol
 from app.modules.auth.domain.entities import Usuario as UsuarioEntity
@@ -558,3 +560,77 @@ def test_development_seed_creates_operational_data_idempotently(
         .count()
         == 4
     )
+
+
+def test_migration_0008_backfills_null_codigo_referencia_and_enforces_not_null(
+    disposable_migration_database,
+    migration_runner,
+) -> None:
+    database_url = disposable_migration_database
+    migration_runner(database_url, "0007_referencia_tarifas_crud")
+    engine = create_engine(database_url)
+    sede_id = uuid4()
+    tarifa_id = uuid4()
+    cobro_id = uuid4()
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "INSERT INTO sede "
+                    "(id, nombre, zona_horaria, inicio_dia_operativo, "
+                    "cupos_carro, cupos_moto) "
+                    "VALUES (:id, 'Mig0008', 'America/Bogota', '06:00:00', 10, 5)"
+                ),
+                {"id": sede_id},
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO vehiculo (placa, tipo) VALUES ('LEG123', 'CARRO')"
+                )
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO tarifa "
+                    "(id, sede_id, tipo_vehiculo, franja, valor, vigente_desde) "
+                    "VALUES (:id, :sede_id, 'CARRO', 'DIURNA', 12000.00, '2026-01-01')"
+                ),
+                {"id": tarifa_id, "sede_id": sede_id},
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO cobro "
+                    "(id, placa, sede_id, dia_operativo, tarifa_id, "
+                    "valor, estado, codigo_referencia) "
+                    "VALUES (:id, 'LEG123', :sede_id, '2026-03-10', :tarifa_id, "
+                    "12000.00, 'PENDIENTE', NULL)"
+                ),
+                {"id": cobro_id, "sede_id": sede_id, "tarifa_id": tarifa_id},
+            )
+
+        migration_runner(database_url, "head")
+
+        with engine.connect() as connection:
+            codigo = connection.execute(
+                sa.text("SELECT codigo_referencia FROM cobro WHERE id = :id"),
+                {"id": cobro_id},
+            ).scalar_one()
+            assert codigo is not None and codigo.startswith("REF-")
+            assert len(codigo) == 12
+            cols = {
+                col["name"]: col for col in inspect(connection).get_columns("cobro")
+            }
+            assert cols["codigo_referencia"]["nullable"] is False
+
+        alembic_cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
+        with engine.connect() as connection:
+            alembic_cfg.attributes["connection"] = connection
+            alembic_command.downgrade(alembic_cfg, "0007_referencia_tarifas_crud")
+
+        with engine.connect() as connection:
+            cols = {
+                col["name"]: col for col in inspect(connection).get_columns("cobro")
+            }
+            assert cols["codigo_referencia"]["nullable"] is True
+    finally:
+        engine.dispose()
+
