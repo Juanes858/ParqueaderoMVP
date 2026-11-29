@@ -47,6 +47,21 @@ def image_entry_client(db_session) -> Iterator[tuple[TestClient, str, dict[str, 
         vigente_desde=date(2026, 1, 1),
     )
     db_session.add(nocturna)
+    moto_diurna = Tarifa(
+        sede_id=sede.id,
+        tipo_vehiculo="MOTO",
+        franja="DIURNA",
+        valor=Decimal("0.00"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    moto_nocturna = Tarifa(
+        sede_id=sede.id,
+        tipo_vehiculo="MOTO",
+        franja="NOCTURNA",
+        valor=Decimal("0.00"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([moto_diurna, moto_nocturna])
     db_session.commit()
 
     def override_get_db():

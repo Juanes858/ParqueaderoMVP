@@ -16,7 +16,12 @@ from app.core.clock import FixedClock, SystemClock, get_clock
 from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
-from app.modules.accesos.infrastructure.models import Carril, Sede, Vehiculo
+from app.modules.accesos.infrastructure.models import (
+    Carril,
+    EventoAcceso,
+    Sede,
+    Vehiculo,
+)
 from app.modules.auth.infrastructure.models import Usuario
 from app.modules.auth.infrastructure.seed import seed_users
 from app.modules.auth.infrastructure.tokens import PyJwtTokenService
@@ -113,7 +118,18 @@ def test_cash_payment_updates_charge_creates_pass_and_authorizes_exit(
     cashier_client: tuple[TestClient, dict[str, str], Callable[[datetime], None]],
 ) -> None:
     client, headers, set_time = cashier_client
-    _, cobro, _, exit_lane = _new_charge(db_session)
+    _, cobro, entry_lane, exit_lane = _new_charge(db_session)
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa=cobro.placa,
+            carril_id=entry_lane.id,
+            ocurrido_en=datetime(2026, 3, 10, 9, 0, tzinfo=LOCAL_ZONE),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.flush()
     paid_at = datetime(2026, 3, 10, 10, 0, tzinfo=LOCAL_ZONE)
 
     response = client.post(
@@ -422,6 +438,19 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
     assert expired_exit.status_code == 200
     assert expired_exit.json()["barrera_abre"] is False
 
+    # Simulamos liberacion fisica de la plaza antes de reingresar con pase vencido.
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa=cobro.placa,
+            carril_id=exit_lane.id,
+            ocurrido_en=datetime(2026, 3, 10, 6, 0, 1, tzinfo=LOCAL_ZONE),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
+    db_session.flush()
+
     entry_after_expiry = client.post(
         "/accesos/entrada",
         headers=headers,
@@ -429,7 +458,7 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
             "evento_id": str(uuid4()),
             "placa": cobro.placa,
             "carril_id": str(entry_lane.id),
-            "ocurrido_en": datetime(2026, 3, 10, 6, 0, tzinfo=LOCAL_ZONE).isoformat(),
+            "ocurrido_en": datetime(2026, 3, 10, 6, 1, tzinfo=LOCAL_ZONE).isoformat(),
         },
     )
     assert entry_after_expiry.status_code == 201

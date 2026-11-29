@@ -13,7 +13,12 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
 from app.modules.accesos.application.services import ValidarSalidaVehiculoUseCase
-from app.modules.accesos.infrastructure.models import Carril, Sede, Vehiculo
+from app.modules.accesos.infrastructure.models import (
+    Carril,
+    EventoAcceso,
+    Sede,
+    Vehiculo,
+)
 from app.modules.auth.infrastructure.seed import seed_users
 from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.tarifas.application.schemas import TarifaCreate
@@ -90,10 +95,21 @@ def test_exit_ignores_debts_from_other_operating_days_and_sites(
     otra_sede = _new_sede("Otra")
     db_session.add_all([sede, otra_sede])
     db_session.flush()
+    carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
     carril = Carril(sede_id=sede.id, sentido="SALIDA")
     vehiculo = Vehiculo(placa="ABC123", tipo="CARRO")
-    db_session.add_all([carril, vehiculo])
+    db_session.add_all([carril_entrada, carril, vehiculo])
     db_session.flush()
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa=vehiculo.placa,
+            carril_id=carril_entrada.id,
+            ocurrido_en=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
     _add_cobro(
         db_session,
         placa=vehiculo.placa,
@@ -123,10 +139,21 @@ def test_exit_blocks_debt_for_current_site_and_operating_day(
     sede = _new_sede("Salida")
     db_session.add(sede)
     db_session.flush()
+    carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
     carril = Carril(sede_id=sede.id, sentido="SALIDA")
     vehiculo = Vehiculo(placa="DEF456", tipo="CARRO")
-    db_session.add_all([carril, vehiculo])
+    db_session.add_all([carril_entrada, carril, vehiculo])
     db_session.flush()
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa=vehiculo.placa,
+            carril_id=carril_entrada.id,
+            ocurrido_en=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
     _add_cobro(
         db_session,
         placa=vehiculo.placa,
@@ -153,7 +180,8 @@ def test_exit_rejects_vehicle_missing_from_registry(db_session: Session) -> None
     with pytest.raises(HTTPException) as error:
         ValidarSalidaVehiculoUseCase(db_session).ejecutar("ZZZ999", carril.id)
 
-    assert error.value.status_code == 404
+    assert error.value.status_code == 409
+    assert "PLACA_NO_ESTA_DENTRO" in str(error.value.detail)
 
 
 @pytest.mark.parametrize(
@@ -207,10 +235,21 @@ def test_exit_endpoint_requires_operator_and_validates_plate_format(
     sede = _new_sede("Salida")
     db_session.add(sede)
     db_session.flush()
+    carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
     carril = Carril(sede_id=sede.id, sentido="SALIDA")
     vehiculo = Vehiculo(placa="ABC123", tipo="CARRO")
-    db_session.add_all([carril, vehiculo])
+    db_session.add_all([carril_entrada, carril, vehiculo])
     db_session.flush()
+    db_session.add(
+        EventoAcceso(
+            id=uuid4(),
+            placa=vehiculo.placa,
+            carril_id=carril_entrada.id,
+            ocurrido_en=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
+            confianza_lpr=1.0,
+            lectura_manual=False,
+        )
+    )
     payload = {"placa": " abc123 ", "carril_id": str(carril.id)}
 
     unauthenticated = client.post("/accesos/salida", json=payload)
