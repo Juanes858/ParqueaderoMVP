@@ -18,6 +18,7 @@ import { listCarriles } from "../api/carrilService.js";
 import { validatePaymentCode } from "../api/paymentService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
 import { AuthContext } from "../auth/authContext.js";
+import ToastProvider from "../context/ToastProvider.jsx";
 import { PanelOperador } from "./PanelOperador.jsx";
 
 vi.mock("../api/accessService.js", () => ({
@@ -38,11 +39,13 @@ vi.mock("../api/tariffService.js", () => ({
 
 function renderConSesion(props = {}) {
   return render(
-    <AuthContext.Provider
-      value={{ accessToken: "operator-token", isAuthenticated: true }}
-    >
-      <PanelOperador {...props} />
-    </AuthContext.Provider>,
+    <ToastProvider>
+      <AuthContext.Provider
+        value={{ accessToken: "operator-token", isAuthenticated: true }}
+      >
+        <PanelOperador {...props} />
+      </AuthContext.Provider>
+    </ToastProvider>,
   );
 }
 
@@ -99,22 +102,26 @@ it("muestra barrera cerrada con motivo cuando hay cobro pendiente", () => {
 
 it("muestra el formulario de lectura manual ante baja confianza", () => {
   render(
-    <PanelOperador
-      estadoInicial={{
-        estado: "BAJA_CONFIANZA",
-        placa: "ABC12B",
-        confianza: 0.724,
-        tipoVehiculo: "Automóvil (CARRO)",
-        valorPagar: 0,
-        cobroId: null,
-        barreraAbierta: false,
-        motivoBarrera: "Validación manual pendiente.",
-        requiereManual: true,
-      }}
-    />,
+    <ToastProvider>
+      <PanelOperador
+        estadoInicial={{
+          estado: "BAJA_CONFIANZA",
+          placa: "ABC12B",
+          confianza: 0.724,
+          tipoVehiculo: "Automóvil (CARRO)",
+          valorPagar: 0,
+          cobroId: null,
+          barreraAbierta: false,
+          motivoBarrera: "Validación manual pendiente.",
+          requiereManual: true,
+        }}
+      />
+    </ToastProvider>,
   );
 
-  expect(screen.getByLabelText(/Validación manual/i)).toBeInTheDocument();
+  expect(
+    screen.getByRole("dialog", { name: "Lectura manual" }),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Confirmar placa manual/i })).toBeInTheDocument();
 });
 
@@ -148,7 +155,9 @@ it("carga los carriles desde la API y separa entrada de salida", async () => {
   ]);
   renderConSesion();
 
-  await waitFor(() => expect(listCarriles).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(listCarriles).toHaveBeenCalledTimes(2));
+  expect(listCarriles).toHaveBeenCalledWith({ sentido: "ENTRADA" });
+  expect(listCarriles).toHaveBeenCalledWith({ sentido: "SALIDA" });
   expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
     "lane-in-a-12345678",
   );
@@ -200,6 +209,7 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
     ]);
   registerEntryByImage.mockResolvedValue({
     placa: "ABC123",
+    tipo_vehiculo: "CARRO",
     confianza_lpr: 0.92,
     cobro_creado: true,
     valor: "12000.00",
@@ -215,6 +225,7 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   const image = new File(["jpeg"], "ABC123_0.92.jpg", { type: "image/jpeg" });
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: { files: [image] },
@@ -226,10 +237,14 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
   expect(formData.get("carril_id")).toBe("lane-in-12345678");
   expect(screen.queryByRole("button", { name: /Registrar por imagen/i })).toBeNull();
   expect(await screen.findByTestId("placa-leida")).toHaveTextContent("ABC123");
+  expect(screen.getByTestId("tipo-vehiculo-leido")).toHaveTextContent(
+    "Automóvil (CARRO)",
+  );
   expect(screen.getByTestId("codigo-referencia-actual")).toHaveTextContent(
     "PAY-4411",
   );
 
+  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
   fireEvent.click(screen.getByRole("button", { name: /Vehículos activos/i }));
   expect(await screen.findByText("PAY-4411")).toBeInTheDocument();
 });
@@ -263,6 +278,7 @@ it("abre lectura manual cuando la imagen tiene confianza baja", async () => {
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: {
       files: [new File(["jpeg"], "ABC123_0.40.jpg", { type: "image/jpeg" })],
@@ -305,10 +321,11 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   fireEvent.change(screen.getByRole("combobox", { name: "Carril de entrada" }), {
     target: { value: "lane-in-12345678" },
   });
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
     target: { value: "ERR999" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Error interno del servidor",
@@ -363,20 +380,26 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   const image = new File(["jpeg"], "ABC123_0.92.jpg", { type: "image/jpeg" });
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: { files: [image] },
   });
-  expect(await screen.findByText(/Entrada registrada/i)).toBeInTheDocument();
+  expect(
+    await screen.findByTestId("codigo-referencia-generado"),
+  ).toHaveTextContent("PAY-7001");
 
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: { files: [image] },
   });
 
-  expect(await screen.findByText(/Salida detectada/i)).toBeInTheDocument();
+  expect(await screen.findByTestId("toast-warning")).toHaveTextContent(
+    /Pago requerido antes de salir/i,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
   expect(screen.getByText(/✕ BARRERA CERRADA/i)).toBeInTheDocument();
   expect(screen.getByTestId("estado-badge")).toHaveTextContent("Cobro pendiente");
-  expect(screen.getByRole("button", { name: /Validar código/i })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Validar código$/i })).toBeInTheDocument();
 });
 
 it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 ocultos", async () => {
@@ -421,10 +444,12 @@ it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 o
     screen.queryByRole("button", { name: /Confirmar pago en efectivo/i }),
   ).not.toBeInTheDocument();
 
-  fireEvent.change(screen.getByLabelText("Placa"), {
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
     target: { value: "  abc-123  " },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
+  expect(screen.getByLabelText("Placa de salida")).toHaveValue("ABC123");
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
 
   await waitFor(() => expect(registerExit).toHaveBeenCalledTimes(1));
   expect(registerExit).toHaveBeenCalledWith({
@@ -438,7 +463,7 @@ it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 o
   fireEvent.click(screen.getByRole("button", { name: /Tarifas vigentes/i }));
   fireEvent.keyDown(window, { key: "2", altKey: true });
   expect(await screen.findByRole("dialog")).toHaveAccessibleName(
-    "Validación de pago y salida",
+    "Pago / Validar código",
   );
 });
 
@@ -569,6 +594,7 @@ it("bloquea ingreso manual de placa ya activa y advierte si faltan tarifas activ
     await screen.findByText(/No hay tarifas activas configuradas/i),
   ).toBeInTheDocument();
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
     target: { value: " abc-123 " },
   });
@@ -577,7 +603,7 @@ it("bloquea ingreso manual de placa ya activa y advierte si faltan tarifas activ
     await screen.findByText(/El vehículo ABC123 ya está dentro del parqueadero/i),
   ).toBeInTheDocument();
   expect(screen.getByText(/PAY-7001/i)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Registrar ingreso/i })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /Confirmar ingreso/i })).toBeDisabled();
 });
 
 it("muestra errores claros por código ante referencia usada o inexistente en caja", async () => {
@@ -665,7 +691,8 @@ it("bloquea el ingreso manual si no se ingresa una placa", async () => {
     ),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     /Ingresa la placa del vehículo antes de registrar el ingreso/i,
@@ -714,17 +741,18 @@ it("aplica el pase vigente del día también cuando se registra la placa manualm
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
     target: { value: "pas123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
   expect(await screen.findByTestId("estado-badge")).toHaveTextContent(
     "Pagado / Listo para Salir",
   );
   expect(
-    screen.getByText(/pase vigente del día \(ya pagado previamente\)/i),
-  ).toBeInTheDocument();
+    screen.getByTestId("toast-success"),
+  ).toHaveTextContent(/pas123/i);
 });
 
 it("asigna estado LLENO en rojo y cierra barrera ante CUPO_LLENO", async () => {
@@ -759,10 +787,11 @@ it("asigna estado LLENO en rojo y cierra barrera ante CUPO_LLENO", async () => {
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
     target: { value: "FUL123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
   await waitFor(() =>
     expect(screen.getByTestId("estado-badge")).toHaveTextContent("LLENO"),
@@ -799,6 +828,7 @@ it("abre lectura manual por codigo CONFIANZA_LPR_INSUFICIENTE sin depender del t
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: {
       files: [new File(["jpeg"], "LOW123_0.82.jpg", { type: "image/jpeg" })],
@@ -806,7 +836,10 @@ it("abre lectura manual por codigo CONFIANZA_LPR_INSUFICIENTE sin depender del t
   });
 
   expect(
-    await screen.findByRole("button", { name: /Confirmar placa manual/i }),
+    await screen.findByRole("dialog", { name: "Lectura manual" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /Confirmar placa manual/i }),
   ).toBeInTheDocument();
   expect(screen.getByLabelText("Placa corregida")).toHaveValue("LOW123");
   expect(screen.getByTestId("estado-badge")).toHaveTextContent(
@@ -854,18 +887,21 @@ it("muestra mensajes claros ante PLACA_YA_DENTRO y PLACA_NO_ESTA_DENTRO", async 
     ),
   );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
     target: { value: "DUP123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "La placa DUP123 ya se encuentra dentro de la sede.",
   );
+  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
 
-  fireEvent.change(screen.getByLabelText("Placa"), {
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
     target: { value: "OUT123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "La placa OUT123 no registra ingreso activo dentro de la sede.",
   );

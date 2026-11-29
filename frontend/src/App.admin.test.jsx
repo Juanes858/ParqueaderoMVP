@@ -309,6 +309,11 @@ it("creates and lists a tariff through the administrator panel", async () => {
   await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
 
   expect(await screen.findByText("Historial de tarifas")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByTestId("btn-nueva-tarifa")).toBeEnabled(),
+  );
+  await user.click(screen.getByTestId("btn-nueva-tarifa"));
+  expect(screen.getByRole("dialog")).toHaveAttribute("data-variant", "drawer");
   await user.clear(screen.getByLabelText("Valor (COP)"));
   await user.type(screen.getByLabelText("Valor (COP)"), "14000");
   await user.click(screen.getByRole("button", { name: "Crear tarifa" }));
@@ -345,13 +350,18 @@ it("shows the backend RN-02 validation beside the tariff form", async () => {
   await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
 
   expect(await screen.findByText("Historial de tarifas")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByTestId("btn-nueva-tarifa")).toBeEnabled(),
+  );
+  await user.click(screen.getByTestId("btn-nueva-tarifa"));
+  const drawer = screen.getByRole("dialog");
   await user.selectOptions(
-    screen.getAllByLabelText("Franja")[0],
+    within(drawer).getByLabelText("Franja"),
     "NOCTURNA",
   );
-  await user.clear(screen.getByLabelText("Valor (COP)"));
-  await user.type(screen.getByLabelText("Valor (COP)"), "15000");
-  await user.click(screen.getByRole("button", { name: "Crear tarifa" }));
+  await user.clear(within(drawer).getByLabelText("Valor (COP)"));
+  await user.type(within(drawer).getByLabelText("Valor (COP)"), "15000");
+  await user.click(within(drawer).getByRole("button", { name: "Crear tarifa" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "RN-02: La tarifa nocturna no puede ser mayor o igual a la diurna.",
@@ -641,22 +651,33 @@ it("allows creating a MOTO tariff with zero value and displays live RN-02 valida
   await user.click(screen.getByRole("button", { name: "Ingresar al panel" }));
 
   expect(await screen.findByText("Historial de tarifas")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByTestId("btn-nueva-tarifa")).toBeEnabled(),
+  );
+  await user.click(screen.getByTestId("btn-nueva-tarifa"));
+  const drawer = screen.getByRole("dialog");
 
   // Live RN-02 feedback before submitting CARRO NOCTURNA >= 12000
-  await user.selectOptions(screen.getAllByLabelText("Franja")[0], "NOCTURNA");
-  await user.clear(screen.getByLabelText("Valor (COP)"));
-  await user.type(screen.getByLabelText("Valor (COP)"), "12000");
-  expect(await screen.findByTestId("tariff-live-validation")).toHaveTextContent(
-    /RN-02/i,
-  );
+  await user.selectOptions(within(drawer).getByLabelText("Franja"), "NOCTURNA");
+  await user.clear(within(drawer).getByLabelText("Valor (COP)"));
+  await user.type(within(drawer).getByLabelText("Valor (COP)"), "12000");
+  expect(
+    await within(drawer).findByTestId("tariff-live-validation"),
+  ).toHaveTextContent(/RN-02/i);
 
   // Switch to MOTO DIURNA with valor = 0 (RN-01) and create successfully
-  await user.selectOptions(screen.getAllByLabelText("Tipo de vehículo")[0], "MOTO");
-  await user.selectOptions(screen.getAllByLabelText("Franja")[0], "DIURNA");
-  await user.clear(screen.getByLabelText("Valor (COP)"));
-  await user.type(screen.getByLabelText("Valor (COP)"), "0");
-  await user.type(screen.getByLabelText("Nombre / Categoría"), "Moto Gratis");
-  await user.click(screen.getByRole("button", { name: "Crear tarifa" }));
+  await user.selectOptions(
+    within(drawer).getByLabelText("Tipo de vehículo"),
+    "MOTO",
+  );
+  await user.selectOptions(within(drawer).getByLabelText("Franja"), "DIURNA");
+  await user.clear(within(drawer).getByLabelText("Valor (COP)"));
+  await user.type(within(drawer).getByLabelText("Valor (COP)"), "0");
+  await user.type(
+    within(drawer).getByLabelText("Nombre / Categoría"),
+    "Moto Gratis",
+  );
+  await user.click(within(drawer).getByRole("button", { name: "Crear tarifa" }));
 
   expect(
     await screen.findByText("Tarifa creada correctamente."),
