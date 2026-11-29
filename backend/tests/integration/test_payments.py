@@ -429,28 +429,16 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
     assert entry_before_expiry.json()["pase_vigente"] is True
     assert entry_before_expiry.json()["cobro_creado"] is False
 
-    set_time(datetime(2026, 3, 10, 6, 0, tzinfo=LOCAL_ZONE))
-    expired_exit = client.post(
+    set_time(datetime(2026, 3, 10, 5, 59, 30, tzinfo=LOCAL_ZONE))
+    valid_exit = client.post(
         "/accesos/salida",
         headers=headers,
         json={"placa": cobro.placa, "carril_id": str(exit_lane.id)},
     )
-    assert expired_exit.status_code == 200
-    assert expired_exit.json()["barrera_abre"] is False
+    assert valid_exit.status_code == 200
+    assert valid_exit.json()["barrera_abre"] is True
 
-    # Simulamos liberacion fisica de la plaza antes de reingresar con pase vencido.
-    db_session.add(
-        EventoAcceso(
-            id=uuid4(),
-            placa=cobro.placa,
-            carril_id=exit_lane.id,
-            ocurrido_en=datetime(2026, 3, 10, 6, 0, 1, tzinfo=LOCAL_ZONE),
-            confianza_lpr=1.0,
-            lectura_manual=False,
-        )
-    )
-    db_session.flush()
-
+    set_time(datetime(2026, 3, 10, 6, 0, tzinfo=LOCAL_ZONE))
     entry_after_expiry = client.post(
         "/accesos/entrada",
         headers=headers,
@@ -458,12 +446,21 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
             "evento_id": str(uuid4()),
             "placa": cobro.placa,
             "carril_id": str(entry_lane.id),
-            "ocurrido_en": datetime(2026, 3, 10, 6, 1, tzinfo=LOCAL_ZONE).isoformat(),
+            "ocurrido_en": datetime(2026, 3, 10, 6, 0, tzinfo=LOCAL_ZONE).isoformat(),
         },
     )
     assert entry_after_expiry.status_code == 201
     assert entry_after_expiry.json()["pase_vigente"] is False
     assert entry_after_expiry.json()["cobro_creado"] is True
+
+    set_time(datetime(2026, 3, 10, 6, 1, tzinfo=LOCAL_ZONE))
+    expired_exit = client.post(
+        "/accesos/salida",
+        headers=headers,
+        json={"placa": cobro.placa, "carril_id": str(exit_lane.id)},
+    )
+    assert expired_exit.status_code == 200
+    assert expired_exit.json()["barrera_abre"] is False
 
 
 def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_exit(

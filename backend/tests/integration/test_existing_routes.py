@@ -87,7 +87,7 @@ def _add_cobro(
     session.flush()
 
 
-def test_exit_ignores_debts_from_other_operating_days_and_sites(
+def test_exit_ignores_other_site_debt_and_blocks_previous_day_same_site_debt(
     db_session: Session,
 ) -> None:
     now = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
@@ -97,39 +97,58 @@ def test_exit_ignores_debts_from_other_operating_days_and_sites(
     db_session.flush()
     carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
     carril = Carril(sede_id=sede.id, sentido="SALIDA")
-    vehiculo = Vehiculo(placa="ABC123", tipo="CARRO")
-    db_session.add_all([carril_entrada, carril, vehiculo])
+    moto = Vehiculo(placa="ABC12D", tipo="MOTO")
+    carro_con_deuda_ayer = Vehiculo(placa="AYR123", tipo="CARRO")
+    db_session.add_all([carril_entrada, carril, moto, carro_con_deuda_ayer])
     db_session.flush()
-    db_session.add(
-        EventoAcceso(
-            id=uuid4(),
-            placa=vehiculo.placa,
-            carril_id=carril_entrada.id,
-            ocurrido_en=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
-            confianza_lpr=1.0,
-            lectura_manual=False,
-        )
+    db_session.add_all(
+        [
+            EventoAcceso(
+                id=uuid4(),
+                placa=moto.placa,
+                carril_id=carril_entrada.id,
+                ocurrido_en=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
+                confianza_lpr=1.0,
+                lectura_manual=False,
+            ),
+            EventoAcceso(
+                id=uuid4(),
+                placa=carro_con_deuda_ayer.placa,
+                carril_id=carril_entrada.id,
+                ocurrido_en=datetime(2026, 3, 9, 8, 0, tzinfo=UTC),
+                confianza_lpr=1.0,
+                lectura_manual=False,
+            ),
+        ]
     )
     _add_cobro(
         db_session,
-        placa=vehiculo.placa,
-        sede=sede,
-        dia_operativo=date(2026, 3, 9),
-    )
-    _add_cobro(
-        db_session,
-        placa=vehiculo.placa,
+        placa=moto.placa,
         sede=otra_sede,
         dia_operativo=date(2026, 3, 10),
+    )
+    _add_cobro(
+        db_session,
+        placa=carro_con_deuda_ayer.placa,
+        sede=sede,
+        dia_operativo=date(2026, 3, 9),
     )
 
     result = ValidarSalidaVehiculoUseCase(
         db_session,
         clock=FixedClock(now),
-    ).ejecutar(vehiculo.placa, carril.id)
+    ).ejecutar(moto.placa, carril.id)
 
     assert result["barrera_abre"] is True
     assert result["registrado_en"].tzinfo is not None
+
+    blocked = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(now),
+    ).ejecutar(carro_con_deuda_ayer.placa, carril.id)
+
+    assert blocked["barrera_abre"] is False
+    assert "2026-03-09" in blocked["motivo"]
 
 
 def test_exit_blocks_debt_for_current_site_and_operating_day(
@@ -238,7 +257,21 @@ def test_exit_endpoint_requires_operator_and_validates_plate_format(
     carril_entrada = Carril(sede_id=sede.id, sentido="ENTRADA")
     carril = Carril(sede_id=sede.id, sentido="SALIDA")
     vehiculo = Vehiculo(placa="ABC123", tipo="CARRO")
-    db_session.add_all([carril_entrada, carril, vehiculo])
+    tarifa_dia = Tarifa(
+        sede_id=sede.id,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("12000.00"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    tarifa_noche = Tarifa(
+        sede_id=sede.id,
+        tipo_vehiculo="CARRO",
+        franja="NOCTURNA",
+        valor=Decimal("8000.00"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([carril_entrada, carril, vehiculo, tarifa_dia, tarifa_noche])
     db_session.flush()
     db_session.add(
         EventoAcceso(
