@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
   const proxy = Object.fromEntries(
     [
       "^/health$",
+      "^/api/v1(?:/|$)",
       "^/auth(?:/|$)",
       "^/accesos(?:/|$)",
       "^/carriles(?:/|$)",

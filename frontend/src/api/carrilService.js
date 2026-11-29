@@ -7,5 +7,5 @@ export function listCarriles({ sentido = "", accessToken = "" } = {}) {
     : undefined;
 
   const query = sentido ? `?sentido=${encodeURIComponent(sentido)}` : "";
-  return apiClient.get(`/carriles${query}`, { headers });
+  return apiClient.get(`/api/v1/carriles${query}`, { headers });
 }

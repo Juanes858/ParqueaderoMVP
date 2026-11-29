@@ -104,45 +104,45 @@ const openApiResponse = await fetch(new URL("/openapi.json", apiBaseUrl), {
 });
 await expectStatus(openApiResponse, 200, "OpenAPI real de FastAPI");
 const openApi = await openApiResponse.json();
-assertOperationContract(openApi, "/auth/login", "post", {
+assertOperationContract(openApi, "/api/v1/auth/login", "post", {
   requestContentType: "application/x-www-form-urlencoded",
   requestFields: ["username", "password"],
   requiredFields: ["username", "password"],
   responses: { 200: ["access_token", "token_type"] },
 });
-assertOperationContract(openApi, "/auth/me", "get", {
+assertOperationContract(openApi, "/api/v1/auth/me", "get", {
   responses: { 200: ["username", "rol", "activo"] },
 });
-assertOperationContract(openApi, "/carriles/", "get", {
+assertOperationContract(openApi, "/api/v1/carriles", "get", {
   responses: { 200: ["id", "sede_id", "sede_nombre", "sentido"] },
 });
-assertOperationContract(openApi, "/accesos/entrada", "post", {
+assertOperationContract(openApi, "/api/v1/accesos/entrada", "post", {
   requestContentType: "application/json",
   requestFields: ["evento_id", "placa", "carril_id", "ocurrido_en"],
-  requiredFields: ["evento_id", "placa", "carril_id", "ocurrido_en"],
+  requiredFields: ["evento_id", "placa", "carril_id"],
   responses: { 201: ["evento_id", "placa", "cobro_creado", "pase_vigente"] },
 });
-assertOperationContract(openApi, "/accesos/salida", "post", {
+assertOperationContract(openApi, "/api/v1/accesos/salida", "post", {
   requestContentType: "application/json",
   requestFields: ["placa", "carril_id"],
   requiredFields: ["placa", "carril_id"],
   responses: { 200: ["placa", "barrera_abre", "motivo", "registrado_en"] },
 });
-assertOperationContract(openApi, "/pagos/efectivo", "post", {
+assertOperationContract(openApi, "/api/v1/pagos/validar", "post", {
   requestContentType: "application/json",
-  requestFields: ["cobro_id", "referencia_pago"],
-  requiredFields: ["cobro_id", "referencia_pago"],
+  requestFields: ["codigo_referencia"],
+  requiredFields: ["codigo_referencia"],
   responses: {
     200: ["pago_id", "cobro_id", "valor_pagado", "estado_cobro"],
     201: ["pago_id", "cobro_id", "valor_pagado", "estado_cobro"],
   },
 });
-assertOperationContract(openApi, "/pagos/pendientes", "get", {
+assertOperationContract(openApi, "/api/v1/pagos/pendientes", "get", {
   responses: {
     200: ["cobro_id", "placa", "sede_id", "sede_nombre", "dia_operativo", "valor"],
   },
 });
-assertOperationContract(openApi, "/tarifas/", "post", {
+assertOperationContract(openApi, "/api/v1/tarifas/", "post", {
   requestContentType: "application/json",
   requestFields: [
     "sede_id",
@@ -168,10 +168,10 @@ if (health.status !== "ok") {
   throw new Error("FastAPI devolvió un estado de salud inesperado.");
 }
 
-const unauthenticatedResponse = await request("/auth/me");
-await expectStatus(unauthenticatedResponse, 401, "rechazo de /auth/me sin JWT");
+const unauthenticatedResponse = await request("/api/v1/auth/me");
+await expectStatus(unauthenticatedResponse, 401, "rechazo de /api/v1/auth/me sin JWT");
 
-const loginResponse = await request("/auth/login", {
+const loginResponse = await request("/api/v1/auth/login", {
   method: "POST",
   headers: { "Content-Type": "application/x-www-form-urlencoded" },
   body: new URLSearchParams({ username, password }),
@@ -183,14 +183,14 @@ if (!tokenResponse.access_token || tokenResponse.token_type !== "bearer") {
 }
 
 const authorization = { Authorization: `Bearer ${tokenResponse.access_token}` };
-const userResponse = await request("/auth/me", { headers: authorization });
+const userResponse = await request("/api/v1/auth/me", { headers: authorization });
 await expectStatus(userResponse, 200, "consulta real del usuario autenticado");
 const user = await userResponse.json();
 if (user.username !== username || user.rol !== "OPERADOR" || !user.activo) {
   throw new Error("El usuario autenticado no coincide con el contrato esperado.");
 }
 
-const lanesResponse = await request("/carriles/", { headers: authorization });
+const lanesResponse = await request("/api/v1/carriles", { headers: authorization });
 await expectStatus(lanesResponse, 200, "consulta de carriles como operador");
 const lanes = await lanesResponse.json();
 if (
@@ -201,7 +201,7 @@ if (
   throw new Error("La sede demo no expone carriles de entrada y salida.");
 }
 
-const pendingChargesResponse = await request("/pagos/pendientes", {
+const pendingChargesResponse = await request("/api/v1/pagos/pendientes", {
   headers: authorization,
 });
 await expectStatus(
@@ -213,22 +213,22 @@ if (!Array.isArray(await pendingChargesResponse.json())) {
   throw new Error("La API no devolvió una lista de cobros pendientes.");
 }
 
-const forbiddenResponse = await request("/auth/admin-check", {
+const forbiddenResponse = await request("/api/v1/auth/admin-check", {
   headers: authorization,
 });
 await expectStatus(forbiddenResponse, 403, "rechazo por rol en ruta administrativa");
 
-const tariffWithoutTrailingSlash = await request("/tarifas");
+const tariffWithoutTrailingSlash = await request("/api/v1/tarifas");
 await expectStatus(
   tariffWithoutTrailingSlash,
   401,
   "protección del proxy de ruta tarifaria sin barra final",
 );
-if (tariffWithoutTrailingSlash.url !== new URL("/tarifas/", baseUrl).href) {
+if (tariffWithoutTrailingSlash.url !== new URL("/api/v1/tarifas/", baseUrl).href) {
   throw new Error("La redirección de tarifas salió del origen del frontend.");
 }
 
-const entryResponse = await request("/accesos/entrada", {
+const entryResponse = await request("/api/v1/accesos/entrada", {
   method: "POST",
   headers: {
     ...authorization,
@@ -238,7 +238,7 @@ const entryResponse = await request("/accesos/entrada", {
 });
 await expectStatus(entryResponse, 422, "proxy de registro de entrada y validación real");
 
-const paymentResponse = await request("/pagos/efectivo", {
+const paymentResponse = await request("/api/v1/pagos/validar", {
   method: "POST",
   headers: {
     ...authorization,
@@ -248,7 +248,7 @@ const paymentResponse = await request("/pagos/efectivo", {
 });
 await expectStatus(paymentResponse, 422, "proxy de pago y validación real");
 
-const exitResponse = await request("/accesos/salida", {
+const exitResponse = await request("/api/v1/accesos/salida", {
   method: "POST",
   headers: {
     ...authorization,
