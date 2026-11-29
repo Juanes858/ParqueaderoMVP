@@ -774,13 +774,6 @@ def test_scenario_6_late_night_entry_and_early_exit_keep_one_charge(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Depende de HU-19 (S-05): no hay cobro automático "
-        "al cambiar el día con el vehículo adentro."
-    ),
-)
 def test_scenario_7_generates_daytime_charge_while_vehicle_stays_inside(
     db_session: Session,
     operator_client: tuple[TestClient, dict[str, str]],
@@ -817,6 +810,17 @@ def test_scenario_7_generates_daytime_charge_while_vehicle_stays_inside(
     assert next_day_charge.tarifa_id == tariffs["day"].id
     assert next_day_charge.estado == "PENDIENTE"
     assert exit_result["barrera_abre"] is False
+    assert "debe pagar el cobro del nuevo día operativo" in exit_result["motivo"]
+
+    prepare_paid_pass(
+        next_day_charge,
+        datetime(2026, 3, 10, 9, 5, tzinfo=LOCAL_ZONE),
+    )
+    authorized_exit = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 10, 9, 10, tzinfo=LOCAL_ZONE)),
+    ).ejecutar("ABC123", exit_lane.id)
+    assert authorized_exit["barrera_abre"] is True
 
 
 def test_scenario_8_monday_pass_does_not_prevent_tuesday_daytime_charge(
@@ -1172,3 +1176,75 @@ def test_real_occupancy_excludes_exited_and_rejected_entries(
         datetime(2026, 3, 10, 8, 25, tzinfo=LOCAL_ZONE),
     )
     assert c3.status_code == 201
+
+
+def test_exit_rejects_pending_charge_from_previous_operating_day(
+    db_session: Session,
+    operator_client: tuple[TestClient, dict[str, str]],
+) -> None:
+    client, headers = operator_client
+    sede, entry_lane = _new_sede(db_session, "DeudaAyer")
+    exit_lane = _new_exit_lane(db_session, sede)
+    _add_standard_tariffs(db_session, sede)
+
+    entry = _entry(
+        client,
+        headers,
+        entry_lane,
+        "DUE123",
+        datetime(2026, 3, 9, 20, 0, tzinfo=LOCAL_ZONE),
+    )
+    assert entry.status_code == 201
+    cobro_id = entry.json()["cobro_id"]
+    assert entry.json()["dia_operativo"] == "2026-03-09"
+
+    exit_result = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 10, 10, 0, tzinfo=LOCAL_ZONE)),
+    ).ejecutar("DUE123", exit_lane.id)
+
+    assert exit_result["barrera_abre"] is False
+    assert str(exit_result["cobro_id"]) == cobro_id
+    assert cobro_id in exit_result["motivo"]
+    assert "2026-03-09" in exit_result["motivo"]
+    assert (
+        db_session.query(Cobro)
+        .filter(Cobro.placa == "DUE123", Cobro.sede_id == sede.id)
+        .count()
+        == 1
+    )
+
+
+def test_motorcycle_exits_without_charge_across_day_boundary(
+    db_session: Session,
+    operator_client: tuple[TestClient, dict[str, str]],
+) -> None:
+    client, headers = operator_client
+    sede, entry_lane = _new_sede(db_session, "MotoSalidaDia")
+    exit_lane = _new_exit_lane(db_session, sede)
+    _add_standard_tariffs(db_session, sede)
+
+    entry = _entry(
+        client,
+        headers,
+        entry_lane,
+        "MOT99Z",
+        datetime(2026, 3, 9, 22, 0, tzinfo=LOCAL_ZONE),
+    )
+    assert entry.status_code == 201
+    assert entry.json()["cobro_creado"] is False
+
+    exit_result = ValidarSalidaVehiculoUseCase(
+        db_session,
+        clock=FixedClock(datetime(2026, 3, 10, 8, 30, tzinfo=LOCAL_ZONE)),
+    ).ejecutar("MOT99Z", exit_lane.id)
+
+    assert exit_result["barrera_abre"] is True
+    assert exit_result["cobro_id"] is None
+    assert (
+        db_session.query(Cobro)
+        .filter(Cobro.placa == "MOT99Z", Cobro.sede_id == sede.id)
+        .count()
+        == 0
+    )
+
