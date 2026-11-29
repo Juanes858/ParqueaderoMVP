@@ -9,6 +9,7 @@ import useAuth from "./auth/useAuth.js";
 import { PanelOperador } from "./components/PanelOperador.jsx";
 import Alert from "./components/Alert.jsx";
 import { IconLogOut } from "./components/Icons.jsx";
+import ToastProvider from "./context/ToastProvider.jsx";
 
 function OperatorExperience({ onLogout, username }) {
   const intentoAdmin =
@@ -93,7 +94,8 @@ export default function App() {
         : "health-error";
 
   return (
-    <div className="app-root">
+    <ToastProvider>
+      <div className="app-root">
       <div className="app-main-slot">
         {isLoading ? (
           <main className="session-loading">
@@ -146,6 +148,7 @@ export default function App() {
         </div>
         <span className="footer-meta">PARQUEA+ · Control operativo LPR</span>
       </footer>
-    </div>
+      </div>
+    </ToastProvider>
   );
 }

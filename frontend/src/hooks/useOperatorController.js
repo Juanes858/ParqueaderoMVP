@@ -10,11 +10,10 @@ import { listCarriles } from "../api/carrilService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
 import { AuthContext } from "../auth/authContext.js";
 import {
-  clasificarTipoVehiculo,
   construirMensajeVehiculoActivo,
   normalizarPlaca,
   validarFormatoPlaca,
-} from "../utils/plate.js";
+} from "../utils/placa.js";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts.js";
 import { useToast } from "./useToast.js";
 
@@ -42,11 +41,10 @@ function extraerPlacaDesdeNombreArchivo(nombreArchivo) {
   return normalizarPlaca(primeraParte);
 }
 
-function describirTipoVehiculo(placa) {
-  const tipo = clasificarTipoVehiculo(placa);
-  if (tipo === "CARRO") return "Automóvil (CARRO)";
-  if (tipo === "MOTO") return "Motocicleta (MOTO)";
-  return "VEHICULO";
+function describirTipoVehiculoApi(tipoVehiculo) {
+  if (tipoVehiculo === "CARRO") return "Automóvil (CARRO)";
+  if (tipoVehiculo === "MOTO") return "Motocicleta (MOTO)";
+  return tipoVehiculo || "";
 }
 
 export function useOperatorController({
@@ -54,7 +52,7 @@ export function useOperatorController({
 } = {}) {
   const auth = useContext(AuthContext);
   const sesionActiva = Boolean(auth?.isAuthenticated && auth?.accessToken);
-  const { toasts, showToast, dismissToast } = useToast();
+  const { showToast } = useToast();
 
   const [carrilesEntrada, setCarrilesEntrada] = useState([]);
   const [carrilesSalida, setCarrilesSalida] = useState([]);
@@ -83,7 +81,9 @@ export function useOperatorController({
   const [mensajeExito, setMensajeExito] = useState("");
 
   const [ventanaActiva, setVentanaActiva] = useState("control");
-  const [activeModal, setActiveModal] = useState(null);
+  const [activeModal, setActiveModal] = useState(() =>
+    estadoInicial?.requiereManual ? "manual" : null,
+  );
   const [prefillPago, setPrefillPago] = useState({ codigo: "", placa: "" });
 
   const limpiarMensajes = useCallback(() => {
@@ -94,15 +94,20 @@ export function useOperatorController({
   const cargarDatosOperativos = useCallback(async () => {
     setCargandoDatos(true);
     try {
-      const [carriles, activos, tarifas] = await Promise.all([
-        listCarriles(),
-        listActiveVehicles(),
-        listOperatorTariffs(),
-      ]);
+      const [carrilesInResp, carrilesOutResp, activos, tarifas] =
+        await Promise.all([
+          listCarriles({ sentido: "ENTRADA" }),
+          listCarriles({ sentido: "SALIDA" }),
+          listActiveVehicles(),
+          listOperatorTariffs(),
+        ]);
 
-      const listaCarriles = Array.isArray(carriles) ? carriles : [];
-      const entradas = listaCarriles.filter((item) => item.sentido === "ENTRADA");
-      const salidas = listaCarriles.filter((item) => item.sentido === "SALIDA");
+      const entradas = (Array.isArray(carrilesInResp) ? carrilesInResp : []).filter(
+        (item) => item.sentido === "ENTRADA",
+      );
+      const salidas = (Array.isArray(carrilesOutResp) ? carrilesOutResp : []).filter(
+        (item) => item.sentido === "SALIDA",
+      );
 
       setCarrilesEntrada(entradas);
       setCarrilesSalida(salidas);
@@ -214,7 +219,7 @@ export function useOperatorController({
         franja: data.franja,
         paseVigente: Boolean(data.pase_vigente),
         cobroId: data.cobro_id ?? null,
-        tipoVehiculo: describirTipoVehiculo(data.placa),
+        tipoVehiculo: describirTipoVehiculoApi(data.tipo_vehiculo),
       };
       setUltimoTicket(ticket);
 
@@ -309,6 +314,7 @@ export function useOperatorController({
           error: msg,
         }));
         setMensajeError(msg);
+        setActiveModal("manual");
         showToast({
           variant: "warning",
           title: "Validación manual requerida",
@@ -462,7 +468,7 @@ export function useOperatorController({
             estado: abre ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
             placa: data.placa,
             confianza: data.confianza_lpr ?? null,
-            tipoVehiculo: describirTipoVehiculo(data.placa),
+            tipoVehiculo: describirTipoVehiculoApi(data.tipo_vehiculo),
             valorPagar: Number(data.valor || 0),
             cobroId: data.cobro_id ?? null,
             codigoReferencia: data.codigo_referencia ?? null,
@@ -530,14 +536,16 @@ export function useOperatorController({
   );
 
   const confirmarPlacaManual = useCallback(
-    async (event) => {
+    async (event, { placa: placaOverride } = {}) => {
       if (event) event.preventDefault();
+      const targetPlate = placaOverride ?? placaManual;
       const ok = await registrarEntradaManual({
-        placa: placaManual,
+        placa: targetPlate,
         confianza: 1.0,
       });
       if (ok) {
         setPlacaManual("");
+        setActiveModal(null);
       }
       return ok;
     },
@@ -568,6 +576,9 @@ export function useOperatorController({
         setPanel((actual) => ({
           ...actual,
           placa: data.placa || limpia,
+          tipoVehiculo: data.tipo_vehiculo
+            ? describirTipoVehiculoApi(data.tipo_vehiculo)
+            : actual.tipoVehiculo,
           estado: abre ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
           barreraAbierta: abre,
           motivoBarrera:
@@ -650,13 +661,28 @@ export function useOperatorController({
   );
 
   const abrirModalEntrada = useCallback(() => {
+    limpiarMensajes();
     setActiveModal("entrada");
-  }, []);
+  }, [limpiarMensajes]);
 
-  const abrirModalPago = useCallback((codigo = "", placaRef = "") => {
-    setPrefillPago({ codigo: codigo || "", placa: placaRef || "" });
-    setActiveModal("pago");
-  }, []);
+  const abrirModalSalida = useCallback(() => {
+    limpiarMensajes();
+    setActiveModal("salida");
+  }, [limpiarMensajes]);
+
+  const abrirModalPago = useCallback(
+    (codigo = "", placaRef = "") => {
+      limpiarMensajes();
+      setPrefillPago({ codigo: codigo || "", placa: placaRef || "" });
+      setActiveModal("pago");
+    },
+    [limpiarMensajes],
+  );
+
+  const abrirModalManual = useCallback(() => {
+    limpiarMensajes();
+    setActiveModal("manual");
+  }, [limpiarMensajes]);
 
   const abrirModalTarifas = useCallback(() => {
     setActiveModal("tarifas");
@@ -716,9 +742,7 @@ export function useOperatorController({
   }, [vehiculosActivos]);
 
   return {
-    toasts,
     showToast,
-    dismissToast,
     carrilesEntrada,
     carrilesSalida: carrilesSalidaFiltrados,
     carrilEntradaId,
@@ -754,7 +778,9 @@ export function useOperatorController({
     activeModal,
     prefillPago,
     abrirModalEntrada,
+    abrirModalSalida,
     abrirModalPago,
+    abrirModalManual,
     abrirModalTarifas,
     cerrarModal,
     irACajaConVehiculo,

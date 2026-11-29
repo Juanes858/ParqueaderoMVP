@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { usePaymentReference } from "../../hooks/usePaymentReference.js";
 import { formatearCOP, formatearFechaHora } from "../../utils/formatters.js";
-import { normalizarPlaca } from "../../utils/plate.js";
+import { normalizarPlaca } from "../../utils/placa.js";
 import Alert from "../Alert.jsx";
 import { EstadoBadge } from "../EstadoBadge.jsx";
 import { IconCheckCircle } from "../Icons.jsx";

@@ -971,3 +971,65 @@ def test_delete_tariff_blocks_when_in_use_or_vehicles_inside_and_keeps_prior_clo
         assert tarifa_cerrada.vigente_hasta == date(2026, 3, 9)
     finally:
         app.dependency_overrides.pop(get_clock, None)
+
+
+
+def test_carriles_filter_by_sentido_and_access_responses_include_tipo_vehiculo(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede("AUD06 Carriles")
+    db_session.add(sede)
+    db_session.flush()
+    carril_in = Carril(sede_id=sede.id, sentido="ENTRADA")
+    carril_out = Carril(sede_id=sede.id, sentido="SALIDA")
+    _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("12000"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([carril_in, carril_out])
+    db_session.flush()
+
+    op_headers = {"Authorization": f"Bearer {_token(client, administrator=False)}"}
+    admin_headers = {"Authorization": f"Bearer {_token(client, administrator=True)}"}
+
+    entradas_op = client.get("/carriles?sentido=ENTRADA", headers=op_headers)
+    salidas_admin = client.get("/carriles?sentido=SALIDA", headers=admin_headers)
+    assert entradas_op.status_code == 200
+    assert any(
+        item["id"] == str(carril_in.id) and item["sentido"] == "ENTRADA"
+        for item in entradas_op.json()
+    )
+    assert all(item["sentido"] == "ENTRADA" for item in entradas_op.json())
+    assert salidas_admin.status_code == 200
+    assert all(item["sentido"] == "SALIDA" for item in salidas_admin.json())
+
+    entry = client.post(
+        "/accesos/entrada",
+        json={
+            "evento_id": str(uuid4()),
+            "placa": "AUD601",
+            "carril_id": str(carril_in.id),
+            "ocurrido_en": "2026-03-10T14:00:00+00:00",
+            "confianza_lpr": 0.99,
+            "lectura_manual": False,
+        },
+        headers=op_headers,
+    )
+    assert entry.status_code == 201
+    assert entry.json()["tipo_vehiculo"] == "CARRO"
+
+    exit_resp = client.post(
+        "/accesos/salida",
+        json={
+            "placa": "AUD601",
+            "carril_id": str(carril_out.id),
+        },
+        headers=op_headers,
+    )
+    assert exit_resp.status_code == 200
+    assert exit_resp.json()["tipo_vehiculo"] == "CARRO"

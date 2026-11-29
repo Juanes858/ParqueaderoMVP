@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { getDailyRevenue } from "../api/consultationService.js";
-import { formatearMonedaCOP } from "../utils/formatters.js";
+import { formatearCOP } from "../utils/formatters.js";
 import Alert from "../components/Alert.jsx";
 import DataTable from "../components/DataTable.jsx";
 import Field from "../components/Field.jsx";
@@ -67,7 +67,7 @@ export default function DailyRevenuePage() {
       label: "Total ingresado",
       render: (row) => (
         <strong className="tabular-nums" style={{ color: "var(--color-success-ink)" }}>
-          {formatearMonedaCOP(row.total_ingresado)}
+          {formatearCOP(row.total_ingresado)}
         </strong>
       ),
     },
@@ -79,7 +79,7 @@ export default function DailyRevenuePage() {
           row.cantidad_pagos > 0
             ? Number(row.total_ingresado) / row.cantidad_pagos
             : 0;
-        return <span className="tabular-nums">{formatearMonedaCOP(avg)}</span>;
+        return <span className="tabular-nums">{formatearCOP(avg)}</span>;
       },
     },
   ];
@@ -108,7 +108,7 @@ export default function DailyRevenuePage() {
             className="metric-tile-value tabular-nums"
             data-testid="recaudo-ultimo-dia"
           >
-            {formatearMonedaCOP(ultimoDia?.total_ingresado ?? 0)}
+            {formatearCOP(ultimoDia?.total_ingresado ?? 0)}
           </p>
         </div>
         <div className="metric-tile">
@@ -117,7 +117,7 @@ export default function DailyRevenuePage() {
             className="metric-tile-value tabular-nums"
             data-testid="recaudo-total-acumulado"
           >
-            {formatearMonedaCOP(summary.total_acumulado)}
+            {formatearCOP(summary.total_acumulado)}
           </p>
         </div>
         <div className="metric-tile">

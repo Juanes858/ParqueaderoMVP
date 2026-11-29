@@ -69,6 +69,7 @@ class ResultadoEntrada:
     confianza_lpr: float
     foto_url: str | None
     codigo_referencia: str | None = None
+    tipo_vehiculo: str | None = None
 
 
 class RegistrarEntradaUseCase:
@@ -322,4 +323,5 @@ class RegistrarEntradaUseCase:
             confianza_lpr=lectura.confianza,
             foto_url=foto_url,
             codigo_referencia=codigo_referencia,
+            tipo_vehiculo=tipo_vehiculo,
         )

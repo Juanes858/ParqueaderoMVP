@@ -34,11 +34,11 @@ def get_usuario_actual(
     return IdentidadAutenticada(username=username, rol=Rol(rol))
 
 
-def requiere_rol(rol_requerido: Rol) -> Callable:
+def requiere_rol(*roles_permitidos: Rol) -> Callable:
     def dependencia(
         usuario: IdentidadAutenticada = Depends(get_usuario_actual),
     ) -> IdentidadAutenticada:
-        if usuario.rol != rol_requerido:
+        if usuario.rol not in roles_permitidos:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="No tiene permisos para esta operación.",

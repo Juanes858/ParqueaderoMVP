@@ -337,6 +337,7 @@ class ValidarSalidaVehiculoUseCase:
         return {
             "placa": placa,
             "carril_id": carril_id,
+            "tipo_vehiculo": vehiculo.tipo,
             "barrera_abre": barrera_abre,
             "motivo": motivo,
             "registrado_en": registrado_en,
