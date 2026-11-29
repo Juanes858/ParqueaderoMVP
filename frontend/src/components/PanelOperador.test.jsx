@@ -4,7 +4,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -16,10 +15,7 @@ import {
 } from "../api/accessService.js";
 import { ApiError } from "../api/client.js";
 import { listCarriles } from "../api/carrilService.js";
-import {
-  confirmPaymentReference,
-  validatePaymentReference,
-} from "../api/paymentService.js";
+import { validatePaymentCode } from "../api/paymentService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
 import { AuthContext } from "../auth/authContext.js";
 import { PanelOperador } from "./PanelOperador.jsx";
@@ -34,8 +30,7 @@ vi.mock("../api/carrilService.js", () => ({
   listCarriles: vi.fn(),
 }));
 vi.mock("../api/paymentService.js", () => ({
-  validatePaymentReference: vi.fn(),
-  confirmPaymentReference: vi.fn(),
+  validatePaymentCode: vi.fn(),
 }));
 vi.mock("../api/tariffService.js", () => ({
   listOperatorTariffs: vi.fn().mockResolvedValue([]),
@@ -480,38 +475,20 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
     pase_vigente: false,
     lectura_manual: false,
     confianza_lpr: 0.98,
-    codigo_referencia: "PAY-8492",
+    codigo_referencia: "REF-A7K9M2P4",
   });
 
-  validatePaymentReference.mockResolvedValue({
-    codigo_referencia: "PAY-8492",
+  validatePaymentCode.mockResolvedValueOnce({
+    codigo_referencia: "REF-A7K9M2P4",
     cobro_id: "cobro-xyz",
-    placa: "XYZ987",
-    sede_id: "site-1",
-    sede_nombre: "Sede central",
-    tipo_vehiculo: "CARRO",
-    tarifa_nombre: "Carro Diurna",
-    tarifa_valor: "12000.00",
-    tiempo_gracia_min: 10,
-    hora_entrada: "2026-03-10T10:00:00Z",
-    tiempo_transcurrido_min: 75,
-    tiempo_formateado: "1h 15m",
-    monto_a_cobrar: "24000.00",
-    estado_referencia: "PENDIENTE",
-    vehiculo_en_parqueadero: true,
-    puede_confirmar: true,
-    puede_salir: false,
-  });
-
-  confirmPaymentReference.mockResolvedValue({
-    codigo_referencia: "PAY-8492",
-    cobro_id: "cobro-xyz",
-    placa: "XYZ987",
-    estado_referencia: "PAGADA",
-    monto_pagado: "24000.00",
+    pago_id: "pago-1",
     pase_id: "pase-1",
+    placa: "XYZ987",
+    valor_pagado: "12000.00",
+    estado_cobro: "PAGADO",
+    dia_operativo: "2026-03-10",
     pagado_en: "2026-03-10T11:15:00Z",
-    vence_pase_en: "2026-03-11T06:00:00Z",
+    vence_pase_en: "2026-03-11T11:00:00Z",
     salida_habilitada: true,
   });
 
@@ -532,25 +509,26 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
   fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
   expect(await screen.findByTestId("codigo-referencia-generado")).toHaveTextContent(
-    "PAY-8492",
+    "REF-A7K9M2P4",
   );
+  expect(screen.getByRole("button", { name: /Copiar código/i })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
 
   fireEvent.keyDown(window, { key: "2", altKey: true });
   fireEvent.change(screen.getByTestId("input-codigo-referencia"), {
-    target: { value: "PAY-8492" },
+    target: { value: "ref-a7k9m2p4" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /^Validar Pago$/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^Validar pago$/i }));
 
-  expect(await screen.findByTestId("detalle-referencia")).toBeInTheDocument();
-  expect(screen.getByTestId("monto-calculado")).toHaveTextContent("24.000");
-
-  const modal = screen.getByRole("dialog");
-  fireEvent.click(within(modal).getByRole("button", { name: /Confirmar Pago/i }));
   await waitFor(() =>
-    expect(confirmPaymentReference).toHaveBeenCalledWith("PAY-8492"),
+    expect(validatePaymentCode).toHaveBeenCalledWith("REF-A7K9M2P4"),
   );
-  expect(await screen.findByText(/Salida habilitada para XYZ987/i)).toBeInTheDocument();
+  expect(await screen.findByTestId("detalle-referencia")).toBeInTheDocument();
+  expect(screen.getByTestId("monto-calculado")).toHaveTextContent("12.000");
+  expect(screen.getByText(/Salida habilitada para XYZ987/i)).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /Registrar salida ahora/i }),
+  ).toBeInTheDocument();
 });
 
 it("bloquea ingreso manual de placa ya activa y advierte si faltan tarifas activas", async () => {
@@ -602,7 +580,7 @@ it("bloquea ingreso manual de placa ya activa y advierte si faltan tarifas activ
   expect(screen.getByRole("button", { name: /Registrar ingreso/i })).toBeDisabled();
 });
 
-it("muestra fecha de validación cuando un código de referencia ya fue pagado", async () => {
+it("muestra errores claros por código ante referencia usada o inexistente en caja", async () => {
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -618,41 +596,49 @@ it("muestra fecha de validación cuando un código de referencia ya fue pagado",
       sede_nombre: "Sede central",
     },
   ]);
-  validatePaymentReference.mockResolvedValue({
-    codigo_referencia: "PAY-3344",
-    cobro_id: "cobro-3344",
-    placa: "LMN456",
-    sede_id: "site-1",
-    sede_nombre: "Sede central",
-    tipo_vehiculo: "CARRO",
-    tarifa_nombre: "Carro Diurna",
-    tarifa_valor: "10000.00",
-    tiempo_gracia_min: 10,
-    hora_entrada: "2026-03-10T09:00:00Z",
-    tiempo_transcurrido_min: 60,
-    tiempo_formateado: "1h 00m",
-    monto_a_cobrar: "10000.00",
-    estado_referencia: "PAGADA",
-    vehiculo_en_parqueadero: true,
-    puede_confirmar: false,
-    puede_salir: true,
-    pagado_en: "2026-03-10T10:15:00Z",
-  });
+  validatePaymentCode
+    .mockRejectedValueOnce(
+      new ApiError(
+        "El código de referencia REF-3344AAAA ya fue pagado y validado.",
+        {
+          status: 409,
+          code: "HTTP_409",
+          codigo: "REFERENCIA_YA_USADA",
+          mensaje:
+            "El código de referencia REF-3344AAAA ya fue pagado y validado.",
+        },
+      ),
+    )
+    .mockRejectedValueOnce(
+      new ApiError("No existe ningún cobro asociado al código REF-9999XXXX.", {
+        status: 404,
+        code: "HTTP_404",
+        codigo: "REFERENCIA_NO_ENCONTRADA",
+        mensaje: "No existe ningún cobro asociado al código REF-9999XXXX.",
+      }),
+    );
 
   renderConSesion();
   await waitFor(() => expect(listCarriles).toHaveBeenCalled());
 
-  fireEvent.keyDown(window, { key: "2", altKey: true });
-  fireEvent.change(screen.getByTestId("input-codigo-referencia"), {
-    target: { value: "pay-3344" },
+  fireEvent.click(screen.getByRole("button", { name: /Caja y Pagos/i }));
+  fireEvent.change(screen.getByTestId("caja-input-codigo-referencia"), {
+    target: { value: "ref-3344aaaa" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /^Validar Pago$/i }));
+  fireEvent.click(screen.getByRole("button", { name: /^Validar pago$/i }));
 
-  expect(await screen.findByTestId("detalle-referencia")).toBeInTheDocument();
-  expect(screen.getByText(/validada el/i)).toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: /Confirmar Pago/i }),
-  ).not.toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /REF-3344AAAA ya fue pagado y validado/i,
+  );
+
+  fireEvent.change(screen.getByTestId("caja-input-codigo-referencia"), {
+    target: { value: "REF-9999XXXX" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /^Validar pago$/i }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /No existe ningún cobro asociado al código REF-9999XXXX/i,
+  );
 });
 
 it("bloquea el ingreso manual si no se ingresa una placa", async () => {

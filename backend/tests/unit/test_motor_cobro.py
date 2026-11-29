@@ -5,15 +5,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.modules.cobros.domain.motor_cobro import (
-    CalculadoraEstadia,
-    ContextoEstadia,
     EstrategiaCobroConfigurada,
     MotorCobro,
     TarifaAplicable,
-    TarifaHoraConGraciaEstrategia,
     TarifaNoConfiguradaError,
-    TarifaPlenaEstrategia,
-    formatear_duracion_minutos,
 )
 
 
@@ -100,51 +95,3 @@ def test_motor_falla_claramente_si_no_hay_tarifa_activa() -> None:
             "CARRO",
             datetime(2026, 11, 18, 19, 0, tzinfo=UTC),
         )
-
-
-def test_calculadora_estadia_respeta_gracia_y_estrategias_intercambiables() -> None:
-    por_hora = CalculadoraEstadia(TarifaHoraConGraciaEstrategia())
-    plena = CalculadoraEstadia(TarifaPlenaEstrategia())
-
-    assert (
-        por_hora.calcular(
-            ContextoEstadia(
-                tarifa_valor=Decimal("5000"),
-                tiempo_transcurrido_min=10,
-                tiempo_gracia_min=15,
-            )
-        )
-        == Decimal("0.00")
-    )
-    assert (
-        por_hora.calcular(
-            ContextoEstadia(
-                tarifa_valor=Decimal("5000"),
-                tiempo_transcurrido_min=90,
-                tiempo_gracia_min=10,
-            )
-        )
-        == Decimal("10000.00")
-    )
-    assert (
-        por_hora.calcular(
-            ContextoEstadia(
-                tarifa_valor=Decimal("5000"),
-                tiempo_transcurrido_min=-5,
-                tiempo_gracia_min=0,
-            )
-        )
-        == Decimal("5000.00")
-    )
-    assert (
-        plena.calcular(
-            ContextoEstadia(
-                tarifa_valor=Decimal("18000"),
-                tiempo_transcurrido_min=180,
-                tiempo_gracia_min=15,
-            )
-        )
-        == Decimal("18000.00")
-    )
-    assert formatear_duracion_minutos(90) == "1h 30m"
-    assert formatear_duracion_minutos(-3) == "0 min"

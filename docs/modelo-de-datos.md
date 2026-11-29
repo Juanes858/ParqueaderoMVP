@@ -1,7 +1,9 @@
 # Modelo de datos
 
-El esquema se crea con las revisiones Alembic `0002_modelo_datos`,
-`0003_usuario_auth` y `0004_pases`, posteriores a `0001_initial`. Las nueve
+El esquema se crea y evoluciona con las revisiones Alembic `0002_modelo_datos`,
+`0003_usuario_auth`, `0004_pases`, `0005_pago_efectivo_pase_cobro`,
+`0006_configuracion_operativa`, `0007_referencia_tarifas_crud` y
+`0008_cobro_referencia_not_null`, posteriores a `0001_initial`. Las diez
 tablas representan las entidades del modelo del parqueadero. Las claves UUID se generan con
 `uuid4` desde Python y `gen_random_uuid()` en PostgreSQL, excepto
 `evento_acceso.id`: el gateway debe proporcionarlo para que funcione como
@@ -17,8 +19,8 @@ usan `TIMESTAMPTZ`.
 | `vehiculo` | `placa`/`tipo` string | `placa` es PK y debe ser igual a `upper(placa)`; `tipo` es `CARRO` o `MOTO`. |
 | `usuario` | `id` UUID, `username`/`password_hash`/`rol` string, `activo` BOOLEAN | `username` es único; rol `OPERADOR` o `ADMINISTRADOR`; `activo` tiene valor inicial `true`. |
 | `evento_acceso` | `id` UUID, `placa`/`foto_url` string, `carril_id` UUID, `ocurrido_en` TIMESTAMPTZ, `confianza_lpr` FLOAT, `lectura_manual` BOOLEAN | `placa` referencia `vehiculo`; `carril_id` referencia `carril`; la confianza está entre 0 y 1; `lectura_manual` es `NOT NULL` y tiene valor inicial `false`; `foto_url` admite `NULL`. |
-| `tarifa` | `id`/`sede_id` UUID, `tipo_vehiculo`/`franja` string, `valor` NUMERIC(12,2), `vigente_desde`/`vigente_hasta` DATE | `sede_id` referencia `sede`; tipo `CARRO`/`MOTO`; franja `DIURNA`/`NOCTURNA`; valor no negativo; vigencia final nula o no anterior a la inicial; único por sede, tipo, franja e inicio de vigencia. |
-| `cobro` | `id`/`sede_id`/`tarifa_id` UUID, `placa`/`estado` string, `dia_operativo` DATE, `valor` NUMERIC(12,2) | Referencias a `vehiculo`, `sede` y `tarifa`; `tarifa_id` es obligatorio; valor no negativo; estado `PENDIENTE`/`PAGADO`/`ANULADO`/`VENCIDO`; único por `(placa, sede_id, dia_operativo)` como `uq_cobro_placa_sede_dia`. |
+| `tarifa` | `id`/`sede_id` UUID, `nombre` string, `tipo_vehiculo`/`franja` string, `valor` NUMERIC(12,2), `tiempo_gracia_min` INTEGER, `activa` BOOLEAN, `vigente_desde`/`vigente_hasta` DATE | `sede_id` referencia `sede`; tipo `CARRO`/`MOTO`; franja `DIURNA`/`NOCTURNA`; valor no negativo; `tiempo_gracia_min >= 0` (`ck_tarifa_gracia_nonnegative`); vigencia final nula o no anterior a la inicial; único por sede, tipo, franja e inicio de vigencia. |
+| `cobro` | `id`/`sede_id`/`tarifa_id` UUID, `placa`/`estado` string, `dia_operativo` DATE, `valor` NUMERIC(12,2), `codigo_referencia` VARCHAR(24), `entrada_en` TIMESTAMPTZ | Referencias a `vehiculo`, `sede` y `tarifa`; `tarifa_id` y `codigo_referencia` son `NOT NULL`; valor no negativo; estado `PENDIENTE`/`PAGADO`/`ANULADO`/`VENCIDO`; único por `(placa, sede_id, dia_operativo)` como `uq_cobro_placa_sede_dia` y por `codigo_referencia` como `uq_cobro_codigo_referencia`. |
 | `pago` | `id`/`cobro_id` UUID, `medio`/`referencia_pasarela` string, `valor` NUMERIC(12,2), `pagado_en` TIMESTAMPTZ | `cobro_id` referencia `cobro`; medio `EFECTIVO`/`TARJETA`/`PSE`/`NEQUI`; valor positivo; `referencia_pasarela` obligatoria y única como `uq_pago_referencia`. |
 | `pase` | `id`/`sede_id` UUID, `placa` string, `vigente_desde`/`vigente_hasta` TIMESTAMPTZ | Referencias a `vehiculo` y `sede`; el fin de vigencia no puede anteceder al inicio; índice para consultar pases vigentes por placa y sede. |
 
@@ -58,6 +60,17 @@ directamente en `POST /accesos/entrada`; el backend resuelve día operativo y
 franja mediante `OperatingDayService`, y usa el motor de tarifas para todos
 los tipos de vehículo. Una tarifa configurada en `0.00` no genera cobro.
 
-El endpoint está disponible en el backend directo (`http://localhost:8000`,
-Swagger en `http://localhost:8000/docs`). Nginx actualmente solo reenvía
-`/health`; conectar las demás rutas al frontend queda fuera de este alcance.
+### Desviaciones conscientes respecto al diagrama original (AUD-04)
+
+- **`cobro.codigo_referencia` (`VARCHAR(24) NOT NULL`, `UNIQUE uq_cobro_codigo_referencia`) y `cobro.entrada_en`:**
+  Agregadas en `0007_referencia_tarifas_crud` y consolidadas como `NOT NULL` en
+  `0008_cobro_referencia_not_null` (con backfill `REF-XXXXXXXX`, formato
+  `REF-` + 8 caracteres alfanuméricos sin ambiguos generados con `secrets`).
+  Cada cobro generado al ingreso queda ligado a un código único para validarlo
+  en caja mediante `POST /pagos/validar`; los ingresos de `MOTO` sin cobro no
+  generan `Cobro` ni código.
+- **Pase diario (`S-03`, `RN-03`) y `tarifa.tiempo_gracia_min`:**
+  La columna `tarifa.tiempo_gracia_min` introducida en `0007_referencia_tarifas_crud`
+  se conserva en la historia de migraciones para no reescribir revisiones ya
+  aplicadas, pero **no se utiliza** en la liquidación ni en pagos, manteniendo el
+  modelo de tarifa por franja y pase diario.

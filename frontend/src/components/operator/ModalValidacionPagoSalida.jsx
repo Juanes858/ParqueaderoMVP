@@ -5,7 +5,7 @@ import { formatearCOP, formatearFechaHora } from "../../utils/formatters.js";
 import { normalizarPlaca } from "../../utils/plate.js";
 import Alert from "../Alert.jsx";
 import { EstadoBadge } from "../EstadoBadge.jsx";
-import { IconCheckCircle, IconSearch } from "../Icons.jsx";
+import { IconCheckCircle } from "../Icons.jsx";
 import Modal from "../ui/Modal.jsx";
 
 export default function ModalValidacionPagoSalida({
@@ -24,14 +24,12 @@ export default function ModalValidacionPagoSalida({
     codigo,
     setCodigo,
     detalle,
-    loadingLookup,
-    loadingConfirm,
+    loadingValidate,
     error,
     setError,
     confirmadoMsg,
     reset,
-    consultarCodigo,
-    confirmarPago,
+    validarPago,
   } = usePaymentReference({ onPaymentConfirmed, onToast });
 
   const [placaSalida, setPlacaSalida] = useState(initialPlate);
@@ -46,7 +44,7 @@ export default function ModalValidacionPagoSalida({
 
   async function handleValidateCode(event) {
     event.preventDefault();
-    const resultado = await consultarCodigo();
+    const resultado = await validarPago();
     if (resultado?.placa) {
       setPlacaSalida(resultado.placa);
     }
@@ -70,20 +68,13 @@ export default function ModalValidacionPagoSalida({
     }
   }
 
-  const estadoBadgeKey =
-    detalle?.estado_referencia === "PAGADA"
-      ? "LISTO_PARA_SALIR"
-      : detalle?.estado_referencia === "PENDIENTE"
-        ? "PENDIENTE_PAGO"
-        : "EN_PARQUEADERO";
-
   return (
     <Modal
       eyebrow="Caja y salida"
       isOpen={isOpen}
       onClose={onClose}
       size="lg"
-      subtitle="Consulta el código de referencia único, liquida el tiempo transcurrido y autoriza la salida."
+      subtitle="Ingresa el código de referencia único y pulsa Validar pago para habilitar la salida."
       title="Validación de pago y salida"
     >
       <div className="modal-stack">
@@ -92,22 +83,22 @@ export default function ModalValidacionPagoSalida({
 
         <form className="reference-lookup-form" onSubmit={handleValidateCode}>
           <label className="field" style={{ flex: 1 }}>
-            <span className="field-label">Código de Referencia de Pago</span>
+            <span className="field-label">Código de referencia</span>
             <input
               autoFocus
               data-testid="input-codigo-referencia"
               onChange={(event) => setCodigo(event.target.value)}
-              placeholder="PAY-8492"
+              placeholder="REF-A7K9M2P4"
               value={codigo}
             />
           </label>
           <button
             className="button button-primary"
-            disabled={loadingLookup}
+            disabled={loadingValidate}
             type="submit"
           >
-            <IconSearch />
-            {loadingLookup ? "Validando..." : "Validar Pago"}
+            <IconCheckCircle />
+            {loadingValidate ? "Validando..." : "Validar pago"}
           </button>
         </form>
 
@@ -118,73 +109,37 @@ export default function ModalValidacionPagoSalida({
                 <span className="eyebrow">
                   Vehículo asociado · {detalle.codigo_referencia}
                 </span>
-                <h3>
-                  {detalle.placa} · {detalle.tipo_vehiculo}
-                </h3>
+                <h3>{detalle.placa}</h3>
               </div>
-              <EstadoBadge estado={estadoBadgeKey} />
+              <EstadoBadge estado="LISTO_PARA_SALIR" />
             </div>
 
             <div className="validation-detail-grid">
               <div className="metric-tile">
-                <p className="metric-tile-label">Hora de entrada</p>
-                <p className="validation-tile-text tabular-nums">
-                  {formatearFechaHora(detalle.hora_entrada)}
-                </p>
-              </div>
-              <div className="metric-tile">
-                <p className="metric-tile-label">Tiempo total</p>
-                <p className="metric-tile-value tabular-nums">
-                  {detalle.tiempo_formateado}
-                </p>
-              </div>
-              <div className="metric-tile">
-                <p className="metric-tile-label">Monto a cobrar</p>
+                <p className="metric-tile-label">Valor pagado</p>
                 <p
                   className="metric-tile-value tabular-nums"
                   data-testid="monto-calculado"
                 >
-                  {formatearCOP(detalle.monto_a_cobrar)}
+                  {formatearCOP(detalle.valor_pagado)}
+                </p>
+              </div>
+              <div className="metric-tile">
+                <p className="metric-tile-label">Pagado en</p>
+                <p className="validation-tile-text tabular-nums">
+                  {formatearFechaHora(detalle.pagado_en)}
+                </p>
+              </div>
+              <div className="metric-tile">
+                <p className="metric-tile-label">Pase vigente hasta</p>
+                <p className="validation-tile-text tabular-nums">
+                  {formatearFechaHora(detalle.vence_pase_en)}
                 </p>
               </div>
             </div>
 
-            <div className="reference-ticket-meta">
-              <span>
-                Tarifa: <strong>{detalle.tarifa_nombre}</strong> (
-                {formatearCOP(detalle.tarifa_valor)})
-              </span>
-              <span>Gracia: {detalle.tiempo_gracia_min} min</span>
-              <span>Sede: {detalle.sede_nombre}</span>
-            </div>
-
-            {detalle.estado_referencia === "PAGADA" && !confirmadoMsg && (
-              <Alert variant="info">
-                Esta referencia ya se encuentra <strong>PAGADA</strong>
-                {detalle.pagado_en
-                  ? ` (validada el ${formatearFechaHora(detalle.pagado_en)})`
-                  : ""}
-                . No se puede cobrar nuevamente; el vehículo tiene la salida
-                habilitada.
-              </Alert>
-            )}
-
-            <div className="form-actions">
-              {detalle.puede_confirmar && (
-                <button
-                  className="button button-primary"
-                  disabled={loadingConfirm}
-                  onClick={confirmarPago}
-                  type="button"
-                >
-                  <IconCheckCircle />
-                  {loadingConfirm
-                    ? "Confirmando pago..."
-                    : `Confirmar Pago (${formatearCOP(detalle.monto_a_cobrar)})`}
-                </button>
-              )}
-
-              {detalle.puede_salir && (
+            {detalle.salida_habilitada && (
+              <div className="form-actions">
                 <button
                   className="button button-navy"
                   disabled={loadingExit || !carrilSalidaId}
@@ -193,8 +148,8 @@ export default function ModalValidacionPagoSalida({
                 >
                   {loadingExit ? "Registrando salida..." : "Registrar salida ahora"}
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 

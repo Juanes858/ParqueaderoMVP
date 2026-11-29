@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time
@@ -463,7 +464,7 @@ def test_payment_at_0550_pass_expires_exclusively_at_0600(
     assert expired_exit.json()["barrera_abre"] is False
 
 
-def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_exit(
+def test_validate_payment_code_pays_daily_pass_prevents_reuse_and_unlocks_exit(
     db_session: Session,
     cashier_client: tuple[TestClient, dict[str, str], Callable[[datetime], None]],
 ) -> None:
@@ -481,15 +482,23 @@ def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_
     exit_lane = Carril(sede_id=sede.id, sentido="SALIDA")
     tarifa = Tarifa(
         sede_id=sede.id,
-        nombre="Carro Hora",
+        nombre="Carro Dia",
         tipo_vehiculo="CARRO",
         franja="DIURNA",
-        valor=Decimal("5000.00"),
-        tiempo_gracia_min=10,
+        valor=Decimal("12000.00"),
         activa=True,
         vigente_desde=date(2026, 1, 1),
     )
-    db_session.add_all([entry_lane, exit_lane, tarifa])
+    moto_tarifa = Tarifa(
+        sede_id=sede.id,
+        nombre="Moto Dia",
+        tipo_vehiculo="MOTO",
+        franja="DIURNA",
+        valor=Decimal("0.00"),
+        activa=True,
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([entry_lane, exit_lane, tarifa, moto_tarifa])
     db_session.commit()
 
     set_time(datetime(2026, 3, 10, 8, 0, tzinfo=LOCAL_ZONE))
@@ -505,31 +514,62 @@ def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_
     )
     assert entry.status_code == 201
     code = entry.json()["codigo_referencia"]
-    assert code is not None and code.startswith("PAY-")
+    assert code is not None
+    assert re.fullmatch(r"REF-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}", code)
 
-    # 90 minutos después con 10 min de gracia -> 80 min cobrables -> 2 horas -> 10000
+    moto_entry = client.post(
+        "/accesos/entrada",
+        headers=headers,
+        json={
+            "evento_id": str(uuid4()),
+            "placa": "MOT12A",
+            "carril_id": str(entry_lane.id),
+            "ocurrido_en": datetime(2026, 3, 10, 8, 5, tzinfo=LOCAL_ZONE).isoformat(),
+        },
+    )
+    assert moto_entry.status_code == 201
+    assert moto_entry.json()["cobro_creado"] is False
+    assert moto_entry.json()["codigo_referencia"] is None
+
+    empty_resp = client.post(
+        "/pagos/validar",
+        headers=headers,
+        json={"codigo_referencia": "   "},
+    )
+    assert empty_resp.status_code == 422
+
+    missing_resp = client.post(
+        "/pagos/validar",
+        headers=headers,
+        json={"codigo_referencia": "REF-ZZZZ9999"},
+    )
+    assert missing_resp.status_code == 404
+    assert missing_resp.json()["detail"]["codigo"] == "REFERENCIA_NO_ENCONTRADA"
+
     set_time(datetime(2026, 3, 10, 9, 30, tzinfo=LOCAL_ZONE))
-    lookup = client.get(f"/pagos/referencia/{code}", headers=headers)
-    assert lookup.status_code == 200
-    assert lookup.json()["placa"] == "REF123"
-    assert lookup.json()["tiempo_transcurrido_min"] == 90
-    assert Decimal(lookup.json()["monto_a_cobrar"]) == Decimal("10000.00")
-    assert lookup.json()["estado_referencia"] == "PENDIENTE"
+    validate = client.post(
+        "/pagos/validar",
+        headers=headers,
+        json={"codigo_referencia": f"  {code.lower()}  "},
+    )
+    assert validate.status_code == 200
+    body = validate.json()
+    assert body["codigo_referencia"] == code
+    assert body["placa"] == "REF123"
+    assert body["estado_cobro"] == "PAGADO"
+    assert Decimal(body["valor_pagado"]) == Decimal("12000.00")
+    assert body["salida_habilitada"] is True
+    assert datetime.fromisoformat(body["vence_pase_en"]) == datetime(
+        2026, 3, 11, 11, 0, tzinfo=ZoneInfo("UTC")
+    )
 
-    confirm = client.post(f"/pagos/referencia/{code}/confirmar", headers=headers)
-    assert confirm.status_code == 200
-    assert confirm.json()["estado_referencia"] == "PAGADA"
-    assert Decimal(confirm.json()["monto_pagado"]) == Decimal("10000.00")
-    assert confirm.json()["salida_habilitada"] is True
-
-    reuse = client.post(f"/pagos/referencia/{code}/confirmar", headers=headers)
+    reuse = client.post(
+        "/pagos/validar",
+        headers=headers,
+        json={"codigo_referencia": code},
+    )
     assert reuse.status_code == 409
-    assert "pagado y validado" in reuse.json()["detail"]
-
-    already_paid_lookup = client.get(f"/pagos/referencia/{code}", headers=headers)
-    assert already_paid_lookup.status_code == 200
-    assert already_paid_lookup.json()["estado_referencia"] == "PAGADA"
-    assert already_paid_lookup.json()["pagado_en"] is not None
+    assert reuse.json()["detail"]["codigo"] == "REFERENCIA_YA_USADA"
 
     exit_resp = client.post(
         "/accesos/salida",
@@ -538,6 +578,33 @@ def test_reference_code_validation_calculates_amount_prevents_reuse_and_unlocks_
     )
     assert exit_resp.status_code == 200
     assert exit_resp.json()["barrera_abre"] is True
+
+
+def test_validate_payment_code_rejects_non_payable_and_handles_uniqueness(
+    db_session: Session,
+    cashier_client: tuple[TestClient, dict[str, str], Callable[[datetime], None]],
+) -> None:
+    client, headers, _ = cashier_client
+    sede, cobro_anulado, _, _ = _new_charge(
+        db_session,
+        plate="ANU123",
+        state="ANULADO",
+    )
+    _, cobro_vencido, _, _ = _new_charge(
+        db_session,
+        plate="VEN123",
+        state="VENCIDO",
+    )
+    assert cobro_anulado.codigo_referencia != cobro_vencido.codigo_referencia
+
+    for codigo in (cobro_anulado.codigo_referencia, cobro_vencido.codigo_referencia):
+        resp = client.post(
+            "/pagos/validar",
+            headers=headers,
+            json={"codigo_referencia": codigo},
+        )
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["codigo"] == "COBRO_NO_PAGABLE"
 
 
 def test_concurrent_cash_payments_create_one_payment_and_pass(
@@ -640,3 +707,105 @@ def test_concurrent_cash_payments_create_one_payment_and_pass(
     assert sorted(result[0] for result in results) == [200, 201]
     assert results[0][1] == results[1][1]
     assert payment_count == pass_count == 1
+
+
+def test_concurrent_reference_code_validations_create_single_payment(
+    database_engine,
+) -> None:
+    sessions = sessionmaker(bind=database_engine)
+    plate_suffix = uuid4().int % 1_000_000
+    plate = f"VAL{plate_suffix:03d}"[-6:]
+    sede_id = uuid4()
+    cobro_id = uuid4()
+    tarifa_id = uuid4()
+    payment_at = datetime(2026, 3, 10, 10, 0, tzinfo=LOCAL_ZONE)
+    codigo_ref = f"REF-{uuid4().hex[:8].upper()}"
+    username = f"operador-{uuid4()}"
+
+    with sessions.begin() as session:
+        session.add(
+            Sede(
+                id=sede_id,
+                nombre=f"ConcurrenciaRef-{uuid4()}",
+                zona_horaria="America/Bogota",
+                inicio_dia_operativo=time(6),
+                cupos_carro=10,
+                cupos_moto=5,
+            )
+        )
+        session.add(Vehiculo(placa=plate, tipo="CARRO"))
+        session.add(
+            Tarifa(
+                id=tarifa_id,
+                sede_id=sede_id,
+                tipo_vehiculo="CARRO",
+                franja="DIURNA",
+                valor=Decimal("12000.00"),
+                vigente_desde=date(2026, 1, 1),
+            )
+        )
+        session.flush()
+        session.add(
+            Usuario(
+                id=uuid4(),
+                username=username,
+                password_hash="hash-no-usado-en-la-prueba",
+                rol="OPERADOR",
+                activo=True,
+            )
+        )
+        session.add(
+            Cobro(
+                id=cobro_id,
+                placa=plate,
+                sede_id=sede_id,
+                dia_operativo=date(2026, 3, 10),
+                tarifa_id=tarifa_id,
+                valor=Decimal("12000.00"),
+                estado="PENDIENTE",
+                codigo_referencia=codigo_ref,
+            )
+        )
+    token = PyJwtTokenService(SystemClock()).emitir(username, "OPERADOR")
+
+    barrier = Barrier(2)
+
+    def validate() -> tuple[int, dict]:
+        test_app = FastAPI()
+        test_app.include_router(pagos_router)
+
+        def override_get_db() -> Iterator[Session]:
+            with sessions() as session:
+                yield session
+
+        test_app.dependency_overrides[get_db] = override_get_db
+        test_app.dependency_overrides[get_clock] = lambda: FixedClock(payment_at)
+        with TestClient(test_app) as client:
+            barrier.wait(timeout=10)
+            response = client.post(
+                "/pagos/validar",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"codigo_referencia": codigo_ref},
+            )
+            return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: validate(), range(2)))
+
+    with sessions() as session:
+        payment_count = (
+            session.query(func.count(Pago.id))
+            .filter(Pago.cobro_id == cobro_id)
+            .scalar()
+        )
+        pass_count = (
+            session.query(func.count(Pase.id))
+            .filter(Pase.cobro_id == cobro_id)
+            .scalar()
+        )
+
+    assert sorted(status_code for status_code, _ in results) == [200, 409]
+    rejected = [body for status_code, body in results if status_code == 409][0]
+    assert rejected["detail"]["codigo"] == "REFERENCIA_YA_USADA"
+    assert payment_count == pass_count == 1
+

@@ -9,19 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import Clock, SystemClock
 from app.core.config import build_operating_day_configuration
 from app.core.operating_day import OperatingDayService
-from app.modules.accesos.application.services import vehiculo_en_parqueadero
-from app.modules.accesos.infrastructure.models import (
-    Carril,
-    EventoAcceso,
-    Sede,
-    Vehiculo,
-)
-from app.modules.cobros.domain.motor_cobro import (
-    CalculadoraEstadia,
-    ContextoEstadia,
-    TarifaHoraConGraciaEstrategia,
-    formatear_duracion_minutos,
-)
+from app.modules.accesos.infrastructure.models import Sede
 from app.modules.cobros.domain.states import (
     TransicionCobroInvalidaError,
     estado_cobro,
@@ -40,7 +28,6 @@ from app.modules.pagos.domain.exceptions import (
 from app.modules.pagos.infrastructure.repositories import SqlAlchemyPagoRepository
 from app.modules.pases.domain.entities import Pase
 from app.modules.pases.infrastructure.repositories import SqlAlchemyPaseRepository
-from app.modules.tarifas.infrastructure.models import Tarifa
 
 
 @dataclass(frozen=True)
@@ -59,51 +46,18 @@ class ResultadoPagoEfectivo:
 
 
 @dataclass(frozen=True)
-class ResultadoValidacionReferencia:
+class ResultadoValidarCodigoPago:
     codigo_referencia: str
     cobro_id: UUID
-    placa: str
-    sede_id: UUID
-    sede_nombre: str
-    tipo_vehiculo: str
-    tarifa_nombre: str
-    tarifa_valor: Decimal
-    tiempo_gracia_min: int
-    hora_entrada: datetime
-    tiempo_transcurrido_min: int
-    tiempo_formateado: str
-    monto_a_cobrar: Decimal
-    estado_referencia: str
-    vehiculo_en_parqueadero: bool
-    puede_confirmar: bool
-    puede_salir: bool
-    pagado_en: datetime | None = None
-
-
-@dataclass(frozen=True)
-class ResultadoConfirmacionReferencia:
-    codigo_referencia: str
-    cobro_id: UUID
-    placa: str
-    estado_referencia: str
-    monto_pagado: Decimal
+    pago_id: UUID
     pase_id: UUID
+    placa: str
+    valor_pagado: Decimal
+    estado_cobro: str
+    dia_operativo: date
     pagado_en: datetime
     vence_pase_en: datetime
     salida_habilitada: bool
-
-
-_CALCULADORA_ESTADIA = CalculadoraEstadia(TarifaHoraConGraciaEstrategia())
-
-
-def _obtener_fecha_pago(db: Session, cobro_id: UUID) -> datetime | None:
-    pago = SqlAlchemyPagoRepository(db).get_by_charge_id(cobro_id)
-    if pago is not None:
-        return pago.pagado_en
-    pase = SqlAlchemyPaseRepository(db).get_by_charge_id(cobro_id)
-    if pase is not None:
-        return pase.vigente_desde
-    return None
 
 
 class RegistrarPagoEfectivoUseCase:
@@ -250,7 +204,7 @@ class RegistrarPagoEfectivoUseCase:
             )
         return ResultadoPagoEfectivo(
             pago_id=pago.id,
-            cobro_id=pago.cobro_id,
+            cobro_id=cobro.id,
             referencia_pago=pago.referencia_pasarela,
             valor_pagado=pago.valor,
             metodo_pago=pago.medio,
@@ -263,121 +217,12 @@ class RegistrarPagoEfectivoUseCase:
         )
 
 
-class ValidarCodigoReferenciaUseCase:
+class ValidarPagoPorCodigoUseCase:
     def __init__(self, db: Session, clock: Clock | None = None) -> None:
         self._db = db
         self._clock = clock or SystemClock()
 
-    def _hora_entrada_cobro(self, cobro: Cobro) -> datetime:
-        if cobro.entrada_en is not None:
-            return cobro.entrada_en
-        evento = (
-            self._db.query(EventoAcceso)
-            .join(Carril, EventoAcceso.carril_id == Carril.id)
-            .filter(
-                EventoAcceso.placa == cobro.placa,
-                Carril.sede_id == cobro.sede_id,
-                Carril.sentido == "ENTRADA",
-            )
-            .order_by(EventoAcceso.ocurrido_en.desc())
-            .first()
-        )
-        if evento is not None:
-            return evento.ocurrido_en
-        return datetime.combine(
-            cobro.dia_operativo,
-            datetime.min.time(),
-            tzinfo=UTC,
-        )
-
-    def ejecutar(self, codigo_referencia: str) -> ResultadoValidacionReferencia:
-        codigo = codigo_referencia.strip().upper()
-        if not codigo:
-            raise PagoNoPermitidoError("Ingresa un código de referencia válido.")
-
-        cobro = (
-            self._db.query(Cobro)
-            .filter(Cobro.codigo_referencia == codigo)
-            .first()
-        )
-        if cobro is None:
-            raise CobroNoEncontradoError(
-                f"No existe ningún ingreso asociado al código de referencia {codigo}."
-            )
-
-        sede = self._db.get(Sede, cobro.sede_id)
-        tarifa = self._db.get(Tarifa, cobro.tarifa_id)
-        vehiculo = self._db.get(Vehiculo, cobro.placa)
-        if sede is None or tarifa is None:
-            raise CobroNoEncontradoError(
-                "No se encontraron la sede o tarifa asociadas al cobro."
-            )
-
-        hora_entrada = self._hora_entrada_cobro(cobro)
-        if hora_entrada.tzinfo is None:
-            hora_entrada = hora_entrada.replace(tzinfo=UTC)
-
-        ahora = self._clock.now()
-        if ahora.tzinfo is None:
-            ahora = ahora.replace(tzinfo=UTC)
-
-        tiempo_transcurrido_min = max(
-            0,
-            int((ahora - hora_entrada).total_seconds() // 60),
-        )
-        pagado_en: datetime | None = None
-        if cobro.estado == "PAGADO":
-            estado_referencia = "PAGADA"
-            monto_a_cobrar = cobro.valor
-            puede_confirmar = False
-            puede_salir = True
-            pagado_en = _obtener_fecha_pago(self._db, cobro.id)
-        elif cobro.estado == "PENDIENTE":
-            estado_referencia = "PENDIENTE"
-            monto_a_cobrar = _CALCULADORA_ESTADIA.calcular(
-                ContextoEstadia(
-                    tarifa_valor=tarifa.valor,
-                    tiempo_transcurrido_min=tiempo_transcurrido_min,
-                    tiempo_gracia_min=tarifa.tiempo_gracia_min,
-                )
-            )
-            puede_confirmar = True
-            puede_salir = False
-        else:
-            estado_referencia = cobro.estado
-            monto_a_cobrar = cobro.valor
-            puede_confirmar = False
-            puede_salir = False
-
-        en_parqueadero = vehiculo_en_parqueadero(self._db, cobro.placa, cobro.sede_id)
-        return ResultadoValidacionReferencia(
-            codigo_referencia=codigo,
-            cobro_id=cobro.id,
-            placa=cobro.placa,
-            sede_id=cobro.sede_id,
-            sede_nombre=sede.nombre,
-            tipo_vehiculo=vehiculo.tipo if vehiculo else tarifa.tipo_vehiculo,
-            tarifa_nombre=tarifa.nombre,
-            tarifa_valor=tarifa.valor,
-            tiempo_gracia_min=tarifa.tiempo_gracia_min,
-            hora_entrada=hora_entrada,
-            tiempo_transcurrido_min=tiempo_transcurrido_min,
-            tiempo_formateado=formatear_duracion_minutos(tiempo_transcurrido_min),
-            monto_a_cobrar=monto_a_cobrar,
-            estado_referencia=estado_referencia,
-            vehiculo_en_parqueadero=en_parqueadero,
-            puede_confirmar=puede_confirmar,
-            puede_salir=puede_salir,
-            pagado_en=pagado_en,
-        )
-
-
-class ConfirmarPagoPorReferenciaUseCase:
-    def __init__(self, db: Session, clock: Clock | None = None) -> None:
-        self._db = db
-        self._clock = clock or SystemClock()
-
-    def ejecutar(self, codigo_referencia: str) -> ResultadoConfirmacionReferencia:
+    def ejecutar(self, codigo_referencia: str) -> ResultadoValidarCodigoPago:
         codigo = codigo_referencia.strip().upper()
         if not codigo:
             raise PagoNoPermitidoError("El código de referencia es obligatorio.")
@@ -389,100 +234,39 @@ class ConfirmarPagoPorReferenciaUseCase:
         )
         if cobro is None:
             raise CobroNoEncontradoError(
-                f"No existe ningún ingreso asociado al código de referencia {codigo}."
+                f"No existe ningún cobro asociado al código de referencia {codigo}."
             )
         if cobro.estado == "PAGADO":
-            pagado_en = _obtener_fecha_pago(self._db, cobro.id)
-            fecha_texto = (
-                f" el {pagado_en.strftime('%d/%m/%Y %H:%M')}"
-                if pagado_en is not None
-                else ""
-            )
-            en_parqueadero = vehiculo_en_parqueadero(
-                self._db, cobro.placa, cobro.sede_id
-            )
-            estado_salida = (
-                "vehículo aún pendiente de salida"
-                if en_parqueadero
-                else "vehículo ya registró salida"
-            )
             raise CobroYaPagadoError(
-                f"El código de referencia {codigo} ya fue pagado y "
-                f"validado{fecha_texto} ({estado_salida}); "
-                "no puede utilizarse dos veces."
+                f"El código de referencia {codigo} ya fue pagado y validado; "
+                "no puede utilizarse nuevamente."
             )
         if cobro.estado != "PENDIENTE":
             raise PagoNoPermitidoError(
-                f"El código de referencia {codigo} está en estado {cobro.estado}."
+                f"El código de referencia {codigo} no admite pago "
+                f"(estado actual: {cobro.estado})."
             )
 
-        validacion = ValidarCodigoReferenciaUseCase(
-            self._db,
-            self._clock,
-        ).ejecutar(codigo)
-        monto = validacion.monto_a_cobrar
-        cobro.valor = monto
-
-        if monto > Decimal("0.00"):
-            self._db.flush()
-            resultado_pago = RegistrarPagoEfectivoUseCase(
-                self._db,
-                self._clock,
-            ).ejecutar(
-                cobro_id=cobro.id,
-                referencia_pago=codigo,
-            )
-            return ResultadoConfirmacionReferencia(
-                codigo_referencia=codigo,
-                cobro_id=cobro.id,
-                placa=cobro.placa,
-                estado_referencia="PAGADA",
-                monto_pagado=resultado_pago.valor_pagado,
-                pase_id=resultado_pago.pase_id,
-                pagado_en=resultado_pago.pagado_en,
-                vence_pase_en=resultado_pago.vence_pase_en,
-                salida_habilitada=True,
-            )
-
-        sede = self._db.get(Sede, cobro.sede_id)
-        if sede is None:
-            raise RuntimeError("La sede asociada al cobro no existe.")
-
-        pagado_en = self._clock.now()
-        configuracion = replace(
-            build_operating_day_configuration(),
-            operating_day_start=sede.inicio_dia_operativo,
-            timezone=sede.zona_horaria,
-        )
-        operating_day = OperatingDayService(self._clock, configuracion)
-        dia_operativo = operating_day.dia_operativo(pagado_en)
-        vence_pase_en = datetime.combine(
-            dia_operativo + timedelta(days=1),
-            sede.inicio_dia_operativo,
-            tzinfo=configuracion.zone,
-        ).astimezone(UTC)
-
-        pase = Pase(
-            id=uuid4(),
+        resultado = RegistrarPagoEfectivoUseCase(self._db, self._clock).ejecutar(
             cobro_id=cobro.id,
-            placa=cobro.placa,
-            sede_id=cobro.sede_id,
-            dia_operativo=dia_operativo,
-            vigente_desde=pagado_en,
-            vigente_hasta=vence_pase_en,
+            referencia_pago=codigo,
         )
-        cobro.estado = "PAGADO"
-        SqlAlchemyPaseRepository(self._db).add(pase)
-        self._db.commit()
+        if resultado.repetido:
+            raise CobroYaPagadoError(
+                f"El código de referencia {codigo} ya fue pagado y validado; "
+                "no puede utilizarse nuevamente."
+            )
 
-        return ResultadoConfirmacionReferencia(
+        return ResultadoValidarCodigoPago(
             codigo_referencia=codigo,
             cobro_id=cobro.id,
+            pago_id=resultado.pago_id,
+            pase_id=resultado.pase_id,
             placa=cobro.placa,
-            estado_referencia="PAGADA",
-            monto_pagado=Decimal("0.00"),
-            pase_id=pase.id,
-            pagado_en=pagado_en,
-            vence_pase_en=vence_pase_en,
+            valor_pagado=resultado.valor_pagado,
+            estado_cobro=resultado.estado_cobro,
+            dia_operativo=resultado.dia_operativo,
+            pagado_en=resultado.pagado_en,
+            vence_pase_en=resultado.vence_pase_en,
             salida_habilitada=True,
         )

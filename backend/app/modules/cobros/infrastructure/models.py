@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.modules.cobros.domain.referencia import generar_codigo_referencia_candidato
 from app.modules.cobros.infrastructure import constraints
 
 
@@ -66,9 +67,10 @@ class Cobro(Base):
     )
     valor: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     estado: Mapped[str] = mapped_column(String, nullable=False)
-    codigo_referencia: Mapped[str | None] = mapped_column(
+    codigo_referencia: Mapped[str] = mapped_column(
         String(24),
-        nullable=True,
+        nullable=False,
+        default=generar_codigo_referencia_candidato,
     )
     entrada_en: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
