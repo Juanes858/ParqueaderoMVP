@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { usePaymentReference } from "../../hooks/usePaymentReference.js";
 import { formatearCOP, formatearFechaHora } from "../../utils/formatters.js";
-import { normalizarPlaca } from "../../utils/plate.js";
+import { normalizarPlaca } from "../../utils/placa.js";
 import Alert from "../Alert.jsx";
 import { EstadoBadge } from "../EstadoBadge.jsx";
 import { IconCheckCircle } from "../Icons.jsx";
@@ -13,9 +13,7 @@ export default function ModalValidacionPagoSalida({
   onClose,
   initialCode = "",
   initialPlate = "",
-  carrilesSalida,
   carrilSalidaId,
-  onSelectCarrilSalida,
   onPaymentConfirmed,
   onExitVehicle,
   onToast,
@@ -75,7 +73,7 @@ export default function ModalValidacionPagoSalida({
       onClose={onClose}
       size="lg"
       subtitle="Ingresa el código de referencia único y pulsa Validar pago para habilitar la salida."
-      title="Validación de pago y salida"
+      title="Pago / Validar código"
     >
       <div className="modal-stack">
         {error && <Alert variant="error">{error}</Alert>}
@@ -111,7 +109,7 @@ export default function ModalValidacionPagoSalida({
                 </span>
                 <h3>{detalle.placa}</h3>
               </div>
-              <EstadoBadge estado="LISTO_PARA_SALIR" />
+              <EstadoBadge estado="LISTO_PARA_SALIR" testId="estado-badge-pago" />
             </div>
 
             <div className="validation-detail-grid">
@@ -152,42 +150,6 @@ export default function ModalValidacionPagoSalida({
             )}
           </div>
         )}
-
-        <div className="modal-divider-section">
-          <span className="eyebrow">Salida directa por placa (sin código)</span>
-          <div className="form-row">
-            <label className="field">
-              <span className="field-label">Carril de salida</span>
-              <select
-                onChange={(event) => onSelectCarrilSalida(event.target.value)}
-                value={carrilSalidaId}
-              >
-                <option value="">Selecciona carril de salida</option>
-                {carrilesSalida.map((carril) => (
-                  <option key={carril.id} value={carril.id}>
-                    {carril.sede_nombre} · {carril.id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span className="field-label">Placa</span>
-              <input
-                onChange={(event) => setPlacaSalida(event.target.value.toUpperCase())}
-                placeholder="ABC123"
-                value={placaSalida}
-              />
-            </label>
-            <button
-              className="button button-navy"
-              disabled={loadingExit || !carrilSalidaId}
-              onClick={handleRegisterExit}
-              type="button"
-            >
-              Validar salida
-            </button>
-          </div>
-        </div>
       </div>
     </Modal>
   );

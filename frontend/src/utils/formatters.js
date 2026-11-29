@@ -15,10 +15,6 @@ const timeShortFormatter = new Intl.DateTimeFormat("es-CO", {
 });
 
 export function formatearCOP(valor) {
-  return `$ ${Number(valor || 0).toLocaleString("es-CO")}`;
-}
-
-export function formatearMonedaCOP(valor) {
   return currencyFormatter.format(Number(valor || 0));
 }
 

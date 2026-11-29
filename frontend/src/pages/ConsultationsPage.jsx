@@ -9,17 +9,16 @@ import {
 } from "../api/consultationService.js";
 import { useToast } from "../hooks/useToast.js";
 import {
+  formatearCOP,
   formatearFechaHora,
-  formatearMonedaCOP,
 } from "../utils/formatters.js";
-import { normalizarPlaca } from "../utils/plate.js";
+import { normalizarPlaca } from "../utils/placa.js";
 import Alert from "../components/Alert.jsx";
 import DataTable from "../components/DataTable.jsx";
+import { EstadoBadge } from "../components/EstadoBadge.jsx";
 import Field from "../components/Field.jsx";
 import { IconSearch } from "../components/Icons.jsx";
-import StatusBadge from "../components/StatusBadge.jsx";
 import Modal from "../components/ui/Modal.jsx";
-import ToastContainer from "../components/ui/ToastContainer.jsx";
 
 const pageSize = 10;
 
@@ -38,7 +37,7 @@ export default function ConsultationsPage() {
   const [pendingDeletion, setPendingDeletion] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const { toasts, showToast, dismissToast } = useToast();
+  const { showToast } = useToast();
 
   function updateFilter(event) {
     const value =
@@ -198,14 +197,14 @@ export default function ConsultationsPage() {
             label: "Valor",
             render: (charge) => (
               <strong className="tabular-nums">
-                {formatearMonedaCOP(charge.valor)}
+                {formatearCOP(charge.valor)}
               </strong>
             ),
           },
           {
             key: "estado",
             label: "Estado",
-            render: (charge) => <StatusBadge status={charge.estado} />,
+            render: (charge) => <EstadoBadge estado={charge.estado} />,
           },
           {
             key: "actions",
@@ -472,8 +471,6 @@ export default function ConsultationsPage() {
           </div>
         </div>
       </Modal>
-
-      <ToastContainer onDismiss={dismissToast} toasts={toasts} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { normalizarPlaca } from "../utils/plate.js";
+import { normalizarPlaca } from "../utils/placa.js";
 import { apiClient } from "./client.js";
 
 function withQuery(path, filters) {

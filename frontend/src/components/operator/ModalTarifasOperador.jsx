@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { listOperatorTariffs } from "../../api/tariffService.js";
-import { formatearMonedaCOP } from "../../utils/formatters.js";
+import { formatearCOP } from "../../utils/formatters.js";
 import Alert from "../Alert.jsx";
 import DataTable from "../DataTable.jsx";
 import Modal from "../ui/Modal.jsx";
@@ -40,7 +40,7 @@ export default function ModalTarifasOperador({ isOpen, onClose }) {
       key: "valor",
       label: "Valor",
       render: (t) => (
-        <strong className="tabular-nums">{formatearMonedaCOP(t.valor)}</strong>
+        <strong className="tabular-nums">{formatearCOP(t.valor)}</strong>
       ),
     },
     {

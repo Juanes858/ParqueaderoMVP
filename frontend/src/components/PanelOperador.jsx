@@ -4,10 +4,11 @@ import ActiveVehiclesView from "./operator/ActiveVehiclesView.jsx";
 import CashValidationView from "./operator/CashValidationView.jsx";
 import LaneControlView from "./operator/LaneControlView.jsx";
 import ModalIngresoVehiculo from "./operator/ModalIngresoVehiculo.jsx";
+import ModalLecturaManual from "./operator/ModalLecturaManual.jsx";
 import ModalTarifasOperador from "./operator/ModalTarifasOperador.jsx";
 import ModalValidacionPagoSalida from "./operator/ModalValidacionPagoSalida.jsx";
+import ModalValidarSalida from "./operator/ModalValidarSalida.jsx";
 import OperatorTariffsView from "./operator/OperatorTariffsView.jsx";
-import ToastContainer from "./ui/ToastContainer.jsx";
 
 const VENTANAS = [
   { id: "control", label: "Control de carril" },
@@ -20,9 +21,7 @@ export function PanelOperador({
   estadoInicial = PANEL_INICIAL,
 } = {}) {
   const {
-    toasts,
     showToast,
-    dismissToast,
     carrilesEntrada,
     carrilesSalida,
     carrilEntradaId,
@@ -33,14 +32,8 @@ export function PanelOperador({
     tarifasVigentes,
     sinTarifasActivas,
     resumenOperativo,
-    placa,
-    setPlaca,
     placaManual,
     setPlacaManual,
-    validacionPlaca,
-    vehiculoActivoEnCampo,
-    confianza,
-    setConfianza,
     filtroActivos,
     setFiltroActivos,
     filtroEstadoActivos,
@@ -55,7 +48,10 @@ export function PanelOperador({
     setVentanaActiva,
     activeModal,
     prefillPago,
+    abrirModalEntrada,
+    abrirModalSalida,
     abrirModalPago,
+    abrirModalManual,
     cerrarModal,
     irACajaConVehiculo,
     cargarDatosOperativos,
@@ -98,7 +94,7 @@ export function PanelOperador({
         ))}
       </nav>
 
-      {(mensajeError || mensajeExito) && (
+      {!activeModal && (mensajeError || mensajeExito) && (
         <div className="operator-notice-bar">
           {mensajeError && <Alert variant="error">{mensajeError}</Alert>}
           {mensajeExito && <Alert variant="success">{mensajeExito}</Alert>}
@@ -107,32 +103,20 @@ export function PanelOperador({
 
       {ventanaActiva === "control" && (
         <LaneControlView
-          cargando={cargando}
           carrilEntradaId={carrilEntradaId}
           carrilSalidaId={carrilSalidaId}
           carrilesEntrada={carrilesEntrada}
           carrilesSalida={carrilesSalida}
-          confianza={confianza}
-          onAbrirCajaConCodigo={(codigoRef, placaRef) =>
-            abrirModalPago(codigoRef, placaRef)
-          }
-          onChangeConfianza={setConfianza}
-          onChangePlaca={setPlaca}
-          onChangePlacaManual={setPlacaManual}
-          onConfirmarPlacaManual={confirmarPlacaManual}
           onCopyCode={copiarCodigo}
+          onOpenIngreso={abrirModalEntrada}
+          onOpenManual={abrirModalManual}
+          onOpenPago={(codigoRef, placaRef) => abrirModalPago(codigoRef, placaRef)}
+          onOpenSalida={abrirModalSalida}
           onSelectCarrilEntrada={setCarrilEntradaId}
           onSelectCarrilSalida={setCarrilSalidaId}
-          onSelectImagen={manejarSubidaImagen}
-          onSubmitEntradaManual={() => registrarEntradaManual()}
-          onValidarSalida={validarSalida}
           panel={panel}
-          placa={placa}
-          placaManual={placaManual}
           sinTarifasActivas={sinTarifasActivas}
           ultimoTicket={ultimoTicket}
-          validacionPlaca={validacionPlaca}
-          vehiculoActivoEnCampo={vehiculoActivoEnCampo}
         />
       )}
 
@@ -188,25 +172,46 @@ export function PanelOperador({
         ultimoTicket={ultimoTicket}
       />
 
-      <ModalValidacionPagoSalida
+      <ModalValidarSalida
+        cargando={cargando}
         carrilSalidaId={carrilSalidaId}
         carrilesSalida={carrilesSalida}
+        errorMessage={mensajeError}
+        initialPlate={panel.placa}
+        isOpen={activeModal === "salida"}
+        onClose={cerrarModal}
+        onSelectCarrilSalida={setCarrilSalidaId}
+        onSubmitSalida={validarSalida}
+      />
+
+      <ModalValidacionPagoSalida
+        carrilSalidaId={carrilSalidaId}
         initialCode={prefillPago.codigo}
         initialPlate={prefillPago.placa}
         isOpen={activeModal === "pago"}
         onClose={cerrarModal}
         onExitVehicle={validarSalida}
         onPaymentConfirmed={() => void refrescarVehiculosActivos()}
-        onSelectCarrilSalida={setCarrilSalidaId}
         onToast={showToast}
+      />
+
+      <ModalLecturaManual
+        cargando={cargando}
+        carrilEntradaId={carrilEntradaId}
+        carrilesEntrada={carrilesEntrada}
+        errorMessage={mensajeError}
+        isOpen={activeModal === "manual"}
+        onChangePlacaManual={setPlacaManual}
+        onClose={cerrarModal}
+        onConfirmarPlacaManual={confirmarPlacaManual}
+        onSelectCarrilEntrada={setCarrilEntradaId}
+        placaManual={placaManual}
       />
 
       <ModalTarifasOperador
         isOpen={activeModal === "tarifas"}
         onClose={cerrarModal}
       />
-
-      <ToastContainer onDismiss={dismissToast} toasts={toasts} />
     </section>
   );
 }

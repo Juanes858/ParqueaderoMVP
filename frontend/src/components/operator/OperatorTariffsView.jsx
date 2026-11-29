@@ -1,4 +1,4 @@
-import { formatearMonedaCOP } from "../../utils/formatters.js";
+import { formatearCOP } from "../../utils/formatters.js";
 import Alert from "../Alert.jsx";
 import DataTable from "../DataTable.jsx";
 
@@ -16,7 +16,7 @@ export default function OperatorTariffsView({
       key: "valor",
       label: "Valor",
       render: (item) => (
-        <strong className="tabular-nums">{formatearMonedaCOP(item.valor)}</strong>
+        <strong className="tabular-nums">{formatearCOP(item.valor)}</strong>
       ),
     },
     {

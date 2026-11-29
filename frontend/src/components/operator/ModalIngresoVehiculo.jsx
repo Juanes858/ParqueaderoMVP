@@ -5,9 +5,11 @@ import {
   construirMensajeVehiculoActivo,
   normalizarPlaca,
   validarFormatoPlaca,
-} from "../../utils/plate.js";
+  validarRangoConfianza,
+} from "../../utils/placa.js";
 import Alert from "../Alert.jsx";
-import { IconCheckCircle, IconUpload } from "../Icons.jsx";
+import { EstadoBadge } from "../EstadoBadge.jsx";
+import { IconUpload } from "../Icons.jsx";
 import Modal from "../ui/Modal.jsx";
 
 export default function ModalIngresoVehiculo({
@@ -30,6 +32,10 @@ export default function ModalIngresoVehiculo({
   const [localError, setLocalError] = useState("");
 
   const validacion = useMemo(() => validarFormatoPlaca(placa), [placa]);
+  const errorConfianza = useMemo(
+    () => validarRangoConfianza(confianza),
+    [confianza],
+  );
   const vehiculoActivo = useMemo(
     () => (buscarVehiculoActivo ? buscarVehiculoActivo(placa) : null),
     [buscarVehiculoActivo, placa],
@@ -54,6 +60,10 @@ export default function ModalIngresoVehiculo({
       );
       return;
     }
+    if (errorConfianza) {
+      setLocalError(errorConfianza);
+      return;
+    }
     if (vehiculoActivo) {
       setLocalError(avisoDuplicado);
       return;
@@ -74,7 +84,7 @@ export default function ModalIngresoVehiculo({
       onClose={onClose}
       size="lg"
       subtitle="Registra un ingreso por placa o imagen LPR y genera automáticamente su código de referencia."
-      title="Registrar entrada de vehículo"
+      title="Registrar ingreso"
     >
       <div className="modal-stack">
         {sinTarifasActivas && (
@@ -91,6 +101,7 @@ export default function ModalIngresoVehiculo({
           <label className="field">
             <span className="field-label">Carril de entrada</span>
             <select
+              aria-label="Carril de entrada (ingreso)"
               onChange={(event) => onSelectCarrilEntrada(event.target.value)}
               required
               value={carrilEntradaId}
@@ -108,15 +119,16 @@ export default function ModalIngresoVehiculo({
             <label className="field">
               <span className="field-label">Placa del vehículo</span>
               <input
+                aria-label="Placa"
                 autoFocus
                 onChange={(event) => {
-                  setPlaca(event.target.value);
+                  setPlaca(normalizarPlaca(event.target.value));
                   setLocalError("");
                 }}
                 placeholder="ABC123"
                 value={placa}
               />
-              {placa.trim() !== "" && !avisoDuplicado && (
+              {placa !== "" && !avisoDuplicado && (
                 <span
                   className={
                     validacion.valid
@@ -135,13 +147,20 @@ export default function ModalIngresoVehiculo({
             <label className="field">
               <span className="field-label">Confianza LPR (0 a 1)</span>
               <input
+                aria-label="Confianza LPR"
                 max="1"
                 min="0"
-                onChange={(event) => setConfianza(event.target.value)}
+                onChange={(event) => {
+                  setConfianza(event.target.value);
+                  setLocalError("");
+                }}
                 step="0.01"
                 type="number"
                 value={confianza}
               />
+              {errorConfianza && (
+                <span className="field-validation-error">{errorConfianza}</span>
+              )}
             </label>
           </div>
 
@@ -149,7 +168,7 @@ export default function ModalIngresoVehiculo({
             <label className="image-upload-button">
               <IconUpload />
               <span>
-                {cargando ? "Procesando imagen..." : "Subir imagen LPR"}
+                {cargando ? "Procesando imagen..." : "Cargar imagen de placa"}
               </span>
               <input
                 accept="image/jpeg,image/png,image/gif,image/webp"
@@ -172,7 +191,12 @@ export default function ModalIngresoVehiculo({
           <div className="form-actions">
             <button
               className="button button-primary"
-              disabled={cargando || !carrilEntradaId || Boolean(vehiculoActivo)}
+              disabled={
+                cargando ||
+                !carrilEntradaId ||
+                Boolean(vehiculoActivo) ||
+                Boolean(errorConfianza)
+              }
               type="submit"
             >
               {cargando ? "Registrando..." : "Confirmar ingreso"}
@@ -194,16 +218,14 @@ export default function ModalIngresoVehiculo({
                 <span className="eyebrow">Comprobante de ingreso generado</span>
                 <h3>Ticket · {ultimoTicket.placa}</h3>
               </div>
-              <span
-                className={`estado-badge ${
-                  ultimoTicket.paseVigente ? "badge-success" : "badge-info"
-                }`}
-              >
-                <IconCheckCircle size={15} />
-                {ultimoTicket.paseVigente
-                  ? "Pagado / Listo para Salir"
-                  : "En Parqueadero"}
-              </span>
+              <EstadoBadge
+                estado={
+                  ultimoTicket.paseVigente
+                    ? "LISTO_PARA_SALIR"
+                    : "EN_PARQUEADERO"
+                }
+                testId="estado-badge-ticket"
+              />
             </div>
 
             <div className="reference-code-box">
@@ -228,7 +250,7 @@ export default function ModalIngresoVehiculo({
             </div>
 
             <div className="reference-ticket-meta">
-              <span>Tipo: {ultimoTicket.tipoVehiculo}</span>
+              <span>Tipo: {ultimoTicket.tipoVehiculo || "—"}</span>
               <span>
                 Tarifa base:{" "}
                 {formatearCOP(ultimoTicket.valor ?? ultimoTicket.valorPagar)}
