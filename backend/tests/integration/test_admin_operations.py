@@ -1033,3 +1033,77 @@ def test_carriles_filter_by_sentido_and_access_responses_include_tipo_vehiculo(
     )
     assert exit_resp.status_code == 200
     assert exit_resp.json()["tipo_vehiculo"] == "CARRO"
+
+
+
+def test_entry_normalizes_plate_and_uses_server_clock_when_ocurrido_en_omitted(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    sede = _new_sede("AUD07 Reloj")
+    db_session.add(sede)
+    db_session.flush()
+    carril_in = Carril(sede_id=sede.id, sentido="ENTRADA")
+    carril_out = Carril(sede_id=sede.id, sentido="SALIDA")
+    _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="MOTO",
+        franja="DIURNA",
+        valor=Decimal("0"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    _add_tarifa(
+        db_session,
+        sede=sede,
+        tipo_vehiculo="CARRO",
+        franja="DIURNA",
+        valor=Decimal("12000"),
+        vigente_desde=date(2026, 1, 1),
+    )
+    db_session.add_all([carril_in, carril_out])
+    db_session.flush()
+
+    op_headers = {"Authorization": f"Bearer {_token(client, administrator=False)}"}
+    fixed_instant = datetime(2026, 3, 10, 15, 30, tzinfo=UTC)
+    app.dependency_overrides[get_clock] = lambda: FixedClock(fixed_instant)
+    try:
+        entry = client.post(
+            "/accesos/entrada",
+            json={
+                "evento_id": str(uuid4()),
+                "placa": "abc 123",
+                "carril_id": str(carril_in.id),
+                "confianza_lpr": 0.99,
+            },
+            headers=op_headers,
+        )
+        assert entry.status_code == 201
+        assert entry.json()["placa"] == "ABC123"
+        assert entry.json()["ocurrido_en"].startswith("2026-03-10T15:30:00")
+
+        sim = client.post(
+            "/accesos/entrada/simulada",
+            json={
+                "carril_id": str(carril_in.id),
+                "placa": "mto-12d",
+                "confianza_lpr": 0.99,
+            },
+            headers=op_headers,
+        )
+        assert sim.status_code == 201
+        assert sim.json()["placa"] == "MTO12D"
+
+        exit_moto = client.post(
+            "/accesos/salida",
+            json={
+                "placa": "mto 12d",
+                "carril_id": str(carril_out.id),
+            },
+            headers=op_headers,
+        )
+        assert exit_moto.status_code == 200
+        assert exit_moto.json()["placa"] == "MTO12D"
+        assert exit_moto.json()["barrera_abre"] is True
+    finally:
+        app.dependency_overrides.pop(get_clock, None)
