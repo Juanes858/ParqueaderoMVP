@@ -222,6 +222,7 @@ afterEach(() => {
   cleanup();
   clearAccessToken();
   vi.unstubAllGlobals();
+  window.history.replaceState({}, "", "/");
 });
 
 it("requires login before showing the administration panel", async () => {
@@ -237,7 +238,7 @@ it("requires login before showing the administration panel", async () => {
   );
 });
 
-it("denies the administration panel to an operator", async () => {
+it("denies the administration panel to an operator only when visiting admin route", async () => {
   const user = userEvent.setup();
   await signIn(user, "OPERADOR");
 
@@ -245,12 +246,22 @@ it("denies the administration panel to an operator", async () => {
     await screen.findByRole("heading", { name: "Panel del carril" }),
   ).toBeInTheDocument();
   expect(
-    screen.getByText(/Acceso al panel administrativo denegado/i),
-  ).toBeInTheDocument();
+    screen.queryByText(/Acceso al panel administrativo denegado/i),
+  ).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Tarifas" })).not.toBeInTheDocument();
   expect(
     screen.queryByLabelText("Token operador (Bearer)"),
   ).not.toBeInTheDocument();
+
+  cleanup();
+  clearAccessToken();
+  vi.unstubAllGlobals();
+  window.history.pushState({}, "", "/admin");
+  await signIn(user, "OPERADOR");
+
+  expect(
+    await screen.findByText(/Acceso al panel administrativo denegado/i),
+  ).toBeInTheDocument();
 });
 
 it("restores a valid administrator session from session storage", async () => {

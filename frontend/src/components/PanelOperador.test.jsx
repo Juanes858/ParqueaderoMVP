@@ -11,17 +11,23 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   listActiveVehicles,
   registerEntryByImage,
+  registerExit,
+  registerSimulatedEntry,
 } from "../api/accessService.js";
+import { ApiError } from "../api/client.js";
 import { listCarriles } from "../api/carrilService.js";
 import {
   confirmPaymentReference,
   validatePaymentReference,
 } from "../api/paymentService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
+import { AuthContext } from "../auth/authContext.js";
 import { PanelOperador } from "./PanelOperador.jsx";
 
 vi.mock("../api/accessService.js", () => ({
   registerEntryByImage: vi.fn(),
+  registerSimulatedEntry: vi.fn(),
+  registerExit: vi.fn(),
   listActiveVehicles: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../api/carrilService.js", () => ({
@@ -34,6 +40,16 @@ vi.mock("../api/paymentService.js", () => ({
 vi.mock("../api/tariffService.js", () => ({
   listOperatorTariffs: vi.fn().mockResolvedValue([]),
 }));
+
+function renderConSesion(props = {}) {
+  return render(
+    <AuthContext.Provider
+      value={{ accessToken: "operator-token", isAuthenticated: true }}
+    >
+      <PanelOperador {...props} />
+    </AuthContext.Provider>,
+  );
+}
 
 afterEach(() => {
   cleanup();
@@ -135,9 +151,9 @@ it("carga los carriles desde la API y separa entrada de salida", async () => {
       sede_nombre: "Sede B",
     },
   ]);
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
 
-  await waitFor(() => expect(listCarriles).toHaveBeenCalledWith("operator-token"));
+  await waitFor(() => expect(listCarriles).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
     "lane-in-a-12345678",
   );
@@ -197,7 +213,7 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
     franja: "DIURNA",
     tipo_movimiento: "ENTRADA",
   });
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -237,12 +253,15 @@ it("abre lectura manual cuando la imagen tiene confianza baja", async () => {
       sede_nombre: "Sede central",
     },
   ]);
-  registerEntryByImage.mockRejectedValue({
-    status: 422,
-    detail: "CONFIANZA_LPR_INSUFICIENTE: validar manualmente",
-    message: "La confianza de la lectura es baja.",
-  });
-  render(<PanelOperador accessToken="operator-token" />);
+  registerEntryByImage.mockRejectedValueOnce(
+    new ApiError("La confianza de la lectura es baja.", {
+      status: 422,
+      code: "HTTP_422",
+      codigo: "CONFIANZA_LPR_INSUFICIENTE",
+      mensaje: "La confianza de la lectura es baja.",
+    }),
+  );
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -262,12 +281,10 @@ it("abre lectura manual cuando la imagen tiene confianza baja", async () => {
 });
 
 it("muestra error de la API sin dejar la pantalla en blanco", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({
-      ok: false,
+  registerSimulatedEntry.mockRejectedValueOnce(
+    new ApiError("Error interno del servidor", {
       status: 500,
-      json: async () => ({ detail: "Error interno del servidor" }),
+      code: "HTTP_500",
     }),
   );
 
@@ -284,7 +301,7 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
       sede_nombre: "Sede central",
     },
   ]);
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -344,7 +361,7 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
       motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
     });
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -368,21 +385,16 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
 });
 
 it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 ocultos", async () => {
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      placa: "ABC123",
-      carril_id: "lane-out-12345678",
-      barrera_abre: false,
-      motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
-      registrado_en: "2026-03-10T14:00:00Z",
-      cobro_id: "charge-99",
-      valor: "12000.00",
-      codigo_referencia: "PAY-9901",
-    }),
+  registerExit.mockResolvedValueOnce({
+    placa: "ABC123",
+    carril_id: "lane-out-12345678",
+    barrera_abre: false,
+    motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
+    registrado_en: "2026-03-10T14:00:00Z",
+    cobro_id: "charge-99",
+    valor: "12000.00",
+    codigo_referencia: "PAY-9901",
   });
-  vi.stubGlobal("fetch", fetchMock);
 
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
@@ -400,7 +412,7 @@ it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 o
     },
   ]);
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -419,9 +431,8 @@ it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 o
   });
   fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
 
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-  expect(fetchMock.mock.calls[0][0]).toBe("/accesos/salida");
-  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+  await waitFor(() => expect(registerExit).toHaveBeenCalledTimes(1));
+  expect(registerExit).toHaveBeenCalledWith({
     placa: "ABC123",
     carril_id: "lane-out-12345678",
   });
@@ -455,27 +466,22 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
     },
   ]);
 
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: true,
-    status: 201,
-    json: async () => ({
-      evento_id: "ev-1",
-      placa: "XYZ987",
-      carril_id: "lane-in-12345678",
-      ocurrido_en: "2026-03-10T10:00:00Z",
-      dia_operativo: "2026-03-10",
-      franja: "DIURNA",
-      cobro_creado: true,
-      cobro_id: "cobro-xyz",
-      tarifa_id: "tarifa-1",
-      valor: "12000.00",
-      pase_vigente: false,
-      lectura_manual: false,
-      confianza_lpr: 0.98,
-      codigo_referencia: "PAY-8492",
-    }),
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-1",
+    placa: "XYZ987",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-xyz",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "PAY-8492",
   });
-  vi.stubGlobal("fetch", fetchMock);
 
   validatePaymentReference.mockResolvedValue({
     codigo_referencia: "PAY-8492",
@@ -509,7 +515,7 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
     salida_habilitada: true,
   });
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() => expect(listCarriles).toHaveBeenCalled());
 
   expect(
@@ -579,7 +585,7 @@ it("bloquea ingreso manual de placa ya activa y advierte si faltan tarifas activ
   ]);
   listOperatorTariffs.mockResolvedValue([]);
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
 
   expect(
     await screen.findByText(/No hay tarifas activas configuradas/i),
@@ -633,7 +639,7 @@ it("muestra fecha de validación cuando un código de referencia ya fue pagado",
     pagado_en: "2026-03-10T10:15:00Z",
   });
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() => expect(listCarriles).toHaveBeenCalled());
 
   fireEvent.keyDown(window, { key: "2", altKey: true });
@@ -650,8 +656,6 @@ it("muestra fecha de validación cuando un código de referencia ya fue pagado",
 });
 
 it("bloquea el ingreso manual si no se ingresa una placa", async () => {
-  const fetchMock = vi.fn();
-  vi.stubGlobal("fetch", fetchMock);
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -668,7 +672,7 @@ it("bloquea el ingreso manual si no se ingresa una placa", async () => {
     },
   ]);
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -680,7 +684,7 @@ it("bloquea el ingreso manual si no se ingresa una placa", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     /Ingresa la placa del vehículo antes de registrar el ingreso/i,
   );
-  expect(fetchMock).not.toHaveBeenCalled();
+  expect(registerSimulatedEntry).not.toHaveBeenCalled();
 });
 
 it("aplica el pase vigente del día también cuando se registra la placa manualmente", async () => {
@@ -700,31 +704,24 @@ it("aplica el pase vigente del día también cuando se registra la placa manualm
     },
   ]);
 
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({
-      ok: true,
-      status: 201,
-      json: async () => ({
-        evento_id: "ev-pass-1",
-        placa: "PAS123",
-        carril_id: "lane-in-12345678",
-        ocurrido_en: "2026-03-10T15:00:00Z",
-        dia_operativo: "2026-03-10",
-        franja: "DIURNA",
-        cobro_creado: false,
-        cobro_id: "cobro-pas",
-        tarifa_id: "tarifa-1",
-        valor: "12000.00",
-        pase_vigente: true,
-        lectura_manual: false,
-        confianza_lpr: 0.98,
-        codigo_referencia: "PAY-5500",
-      }),
-    }),
-  );
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-pass-1",
+    placa: "PAS123",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T15:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: false,
+    cobro_id: "cobro-pas",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: true,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "PAY-5500",
+  });
 
-  render(<PanelOperador accessToken="operator-token" />);
+  renderConSesion();
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
       "lane-in-12345678",
@@ -742,4 +739,148 @@ it("aplica el pase vigente del día también cuando se registra la placa manualm
   expect(
     screen.getByText(/pase vigente del día \(ya pagado previamente\)/i),
   ).toBeInTheDocument();
+});
+
+it("asigna estado LLENO en rojo y cierra barrera ante CUPO_LLENO", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockRejectedValueOnce(
+    new ApiError("No hay cupos disponibles para CARRO (estado CUPO_LLENO).", {
+      status: 409,
+      code: "HTTP_409",
+      codigo: "CUPO_LLENO",
+      mensaje: "No hay cupos disponibles para CARRO (estado CUPO_LLENO).",
+    }),
+  );
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "FUL123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("estado-badge")).toHaveTextContent("LLENO"),
+  );
+  const badge = screen.getByTestId("estado-badge");
+  expect(badge).toHaveClass("badge-danger-solid");
+  expect(screen.getByText(/✕ BARRERA CERRADA/i)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(/No hay cupos disponibles/i);
+});
+
+it("abre lectura manual por codigo CONFIANZA_LPR_INSUFICIENTE sin depender del texto ni umbral local", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage.mockRejectedValueOnce(
+    new ApiError("Lectura rechazada por el servidor.", {
+      status: 422,
+      code: "HTTP_422",
+      codigo: "CONFIANZA_LPR_INSUFICIENTE",
+      mensaje: "Lectura rechazada por el servidor.",
+    }),
+  );
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["jpeg"], "LOW123_0.82.jpg", { type: "image/jpeg" })],
+    },
+  });
+
+  expect(
+    await screen.findByRole("button", { name: /Confirmar placa manual/i }),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Placa corregida")).toHaveValue("LOW123");
+  expect(screen.getByTestId("estado-badge")).toHaveTextContent(
+    "Lectura con baja confianza",
+  );
+});
+
+it("muestra mensajes claros ante PLACA_YA_DENTRO y PLACA_NO_ESTA_DENTRO", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockRejectedValueOnce(
+    new ApiError("La placa DUP123 ya se encuentra dentro de la sede.", {
+      status: 409,
+      code: "HTTP_409",
+      codigo: "PLACA_YA_DENTRO",
+      mensaje: "La placa DUP123 ya se encuentra dentro de la sede.",
+    }),
+  );
+  registerExit.mockRejectedValueOnce(
+    new ApiError("La placa OUT123 no registra ingreso activo dentro de la sede.", {
+      status: 409,
+      code: "HTTP_409",
+      codigo: "PLACA_NO_ESTA_DENTRO",
+      mensaje: "La placa OUT123 no registra ingreso activo dentro de la sede.",
+    }),
+  );
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "DUP123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Registrar ingreso/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "La placa DUP123 ya se encuentra dentro de la sede.",
+  );
+
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "OUT123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Validar salida/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "La placa OUT123 no registra ingreso activo dentro de la sede.",
+  );
 });

@@ -4,18 +4,49 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "
 const DEFAULT_TIMEOUT_MS = 10000;
 
 export class ApiError extends Error {
-  constructor(message, { status = null, code = "API_ERROR", detail = null } = {}) {
+  constructor(
+    message,
+    {
+      status = null,
+      code = "API_ERROR",
+      codigo = null,
+      mensaje = message,
+      detail = null,
+    } = {},
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.codigo = codigo;
+    this.mensaje = mensaje;
     this.detail = detail;
   }
+}
+
+function extractStructuredError(detail) {
+  if (
+    detail &&
+    typeof detail === "object" &&
+    !Array.isArray(detail) &&
+    (typeof detail.codigo === "string" || typeof detail.mensaje === "string")
+  ) {
+    return {
+      codigo: typeof detail.codigo === "string" ? detail.codigo : null,
+      mensaje: typeof detail.mensaje === "string" ? detail.mensaje : null,
+    };
+  }
+  return { codigo: null, mensaje: null };
 }
 
 function formatDetail(detail) {
   if (typeof detail === "string") {
     return detail;
+  }
+
+  const structured = extractStructuredError(detail);
+  if (structured.mensaje) {
+    return structured.mensaje;
   }
 
   if (Array.isArray(detail)) {
@@ -163,11 +194,15 @@ export class ApiClient {
         this.onUnauthorized();
       }
 
-      throw new ApiError(errorMessage(response.status, data?.detail), {
+      const exposedDetail = response.status >= 500 ? null : (data?.detail ?? data);
+      const message = errorMessage(response.status, data?.detail);
+      const structured = extractStructuredError(exposedDetail);
+      throw new ApiError(message, {
         status: response.status,
         code: `HTTP_${response.status}`,
-        detail:
-          response.status >= 500 ? null : (data?.detail ?? data),
+        codigo: structured.codigo,
+        mensaje: structured.mensaje || message,
+        detail: exposedDetail,
       });
     }
 

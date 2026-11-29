@@ -134,7 +134,7 @@ def test_image_entry_low_confidence_requires_manual(
     )
 
     assert response.status_code == 422
-    assert "CONFIANZA_LPR_INSUFICIENTE" in response.text
+    assert response.json()["detail"]["codigo"] == "CONFIANZA_LPR_INSUFICIENTE"
 
 
 def test_image_entry_rejects_invalid_name_without_record(

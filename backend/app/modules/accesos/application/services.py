@@ -243,19 +243,30 @@ class ValidarSalidaVehiculoUseCase:
         if not carril:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="El carril especificado no existe.",
+                detail={
+                    "codigo": "CARRIL_NO_ENCONTRADO",
+                    "mensaje": "El carril especificado no existe.",
+                },
             )
         if carril.sentido != "SALIDA":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El carril seleccionado no corresponde a un punto de salida.",
+                detail={
+                    "codigo": "CARRIL_NO_ES_SALIDA",
+                    "mensaje": (
+                        "El carril seleccionado no corresponde a un punto de salida."
+                    ),
+                },
             )
 
         sede = self.db.query(Sede).filter(Sede.id == carril.sede_id).first()
         if sede is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="La sede asociada al carril no existe.",
+                detail={
+                    "codigo": "SEDE_NO_ENCONTRADA",
+                    "mensaje": "La sede asociada al carril no existe.",
+                },
             )
 
         dentro = listar_vehiculos_dentro_de_sede(
@@ -267,7 +278,7 @@ class ValidarSalidaVehiculoUseCase:
             err = PlacaNoEstaDentroError(placa)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"{err.codigo}: {err.mensaje}",
+                detail={"codigo": err.codigo, "mensaje": err.mensaje},
             )
         ultima_entrada = dentro[0]["ultima_entrada"]
 
@@ -275,7 +286,10 @@ class ValidarSalidaVehiculoUseCase:
         if vehiculo is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="El vehículo no está registrado.",
+                detail={
+                    "codigo": "VEHICULO_NO_REGISTRADO",
+                    "mensaje": "El vehículo no está registrado.",
+                },
             )
 
         instante = self._clock.now()
@@ -411,7 +425,10 @@ class ValidarSalidaVehiculoUseCase:
             except TarifaNoConfiguradaError as error:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=str(error),
+                    detail={
+                        "codigo": "TARIFA_NO_CONFIGURADA",
+                        "mensaje": str(error),
+                    },
                 ) from error
 
             if liquidacion.tarifa.valor <= Decimal("0.00"):

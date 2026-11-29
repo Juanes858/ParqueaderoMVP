@@ -225,6 +225,22 @@ class TarifaOperadorResponse(BaseModel):
     vigente_desde: date
 
 
+class ErrorDetalleResponse(BaseModel):
+    codigo: str
+    mensaje: str
+
+
+class ErrorResponse(BaseModel):
+    detail: ErrorDetalleResponse
+
+
+def _error_http(status_code: int, codigo: str, mensaje: str) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={"codigo": codigo, "mensaje": mensaje},
+    )
+
+
 def _http_error_ingreso(error: Exception) -> HTTPException:
     if isinstance(
         error,
@@ -233,51 +249,43 @@ def _http_error_ingreso(error: Exception) -> HTTPException:
             SinCuposConfiguradosError,
             PlacaYaDentroError,
             PlacaNoEstaDentroError,
+            EventoAccesoDuplicadoError,
         ),
     ):
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{error.codigo}: {error.mensaje}",
-        )
+        return _error_http(status.HTTP_409_CONFLICT, error.codigo, error.mensaje)
     if isinstance(error, (CarrilNoEncontradoError, SedeNoEncontradaError)):
-        return HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=error.mensaje,
-        )
+        return _error_http(status.HTTP_404_NOT_FOUND, error.codigo, error.mensaje)
     if isinstance(error, CarrilNoEsEntradaError):
-        return HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=error.mensaje,
-        )
-    if isinstance(error, EventoAccesoDuplicadoError):
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{error.codigo}: {error.mensaje}",
-        )
+        return _error_http(status.HTTP_400_BAD_REQUEST, error.codigo, error.mensaje)
     if isinstance(error, TarifaNoConfiguradaError):
-        return HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(error),
+        return _error_http(
+            status.HTTP_409_CONFLICT,
+            "TARIFA_NO_CONFIGURADA",
+            str(error),
         )
     if isinstance(error, PlacaInvalidaError):
-        return HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
+        return _error_http(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PLACA_INVALIDA",
+            str(error),
         )
     if isinstance(error, ConfianzaLPRInsuficienteError):
-        return HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
+        return _error_http(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            error.codigo,
+            error.mensaje,
         )
     if isinstance(error, ImagenDemasiadoGrandeError):
-        return HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=str(error),
+        return _error_http(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            error.codigo,
+            error.mensaje,
         )
     if isinstance(error, IngresoRechazadoError):
-        return HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
+        return _error_http(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            error.codigo,
+            error.mensaje,
         )
     raise error
 
@@ -290,19 +298,22 @@ def _resolver_carril_salida(
     if carril_salida_id is not None:
         carril_salida = db.get(Carril, carril_salida_id)
         if carril_salida is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="El carril de salida especificado no existe.",
+            raise _error_http(
+                status.HTTP_404_NOT_FOUND,
+                "CARRIL_NO_ENCONTRADO",
+                "El carril de salida especificado no existe.",
             )
         if carril_salida.sentido != "SALIDA":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El carril seleccionado no corresponde a un punto de salida.",
+            raise _error_http(
+                status.HTTP_400_BAD_REQUEST,
+                "CARRIL_NO_ES_SALIDA",
+                "El carril seleccionado no corresponde a un punto de salida.",
             )
         if carril_salida.sede_id != sede_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El carril de salida no pertenece a la sede seleccionada.",
+            raise _error_http(
+                status.HTTP_400_BAD_REQUEST,
+                "CARRIL_DE_OTRA_SEDE",
+                "El carril de salida no pertenece a la sede seleccionada.",
             )
         return carril_salida
 
@@ -313,9 +324,10 @@ def _resolver_carril_salida(
         .first()
     )
     if carril_salida is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La sede no tiene un carril de salida configurado.",
+        raise _error_http(
+            status.HTTP_400_BAD_REQUEST,
+            "SIN_CARRIL_SALIDA",
+            "La sede no tiene un carril de salida configurado.",
         )
     return carril_salida
 
@@ -373,10 +385,30 @@ def consultar_tarifas_operador(
     ]
 
 
+_INGRESO_ERROR_RESPONSES = {
+    status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse},
+    status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+    status.HTTP_409_CONFLICT: {"model": ErrorResponse},
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse},
+}
+
+_IMAGEN_ERROR_RESPONSES = {
+    **_INGRESO_ERROR_RESPONSES,
+    status.HTTP_413_CONTENT_TOO_LARGE: {"model": ErrorResponse},
+}
+
+_SALIDA_ERROR_RESPONSES = {
+    status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse},
+    status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+    status.HTTP_409_CONFLICT: {"model": ErrorResponse},
+}
+
+
 @router.post(
     "/entrada",
     response_model=EntradaResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_INGRESO_ERROR_RESPONSES,
     dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
 )
 def registrar_entrada(
@@ -419,6 +451,7 @@ def registrar_entrada(
     "/entrada/imagen",
     response_model=EntradaImagenResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_IMAGEN_ERROR_RESPONSES,
     dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
 )
 async def registrar_entrada_por_imagen(
@@ -433,20 +466,20 @@ async def registrar_entrada_por_imagen(
 ) -> EntradaImagenResponse:
     contenido = await imagen.read(settings.lpr_image_max_bytes + 1)
     if len(contenido) > settings.lpr_image_max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=(
-                f"IMAGEN_DEMASIADO_GRANDE: La imagen supera el tamaño máximo "
-                f"permitido de {settings.lpr_image_max_bytes} bytes."
-            ),
+        raise _error_http(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "IMAGEN_DEMASIADO_GRANDE",
+            f"La imagen supera el tamaño máximo permitido de "
+            f"{settings.lpr_image_max_bytes} bytes.",
         )
 
     try:
         extension = validar_imagen(contenido, imagen.content_type)
     except ValueError as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"ARCHIVO_NO_ES_IMAGEN: {error}",
+        raise _error_http(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ARCHIVO_NO_ES_IMAGEN",
+            str(error),
         ) from error
 
     nombre_archivo = (imagen.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -459,10 +492,7 @@ async def registrar_entrada_por_imagen(
     try:
         lectura = lector.leer()
     except (NombreImagenInvalidoError, PlacaInvalidaError) as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(error),
-        ) from error
+        raise _http_error_ingreso(error) from error
 
     configuracion = obtener_configuracion_operativa(db)
     if (
@@ -588,6 +618,7 @@ async def registrar_entrada_por_imagen(
     "/entrada/simulada",
     response_model=EntradaResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_INGRESO_ERROR_RESPONSES,
     dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
 )
 def registrar_entrada_simulada(
@@ -634,6 +665,7 @@ def registrar_entrada_simulada(
     "/salida",
     response_model=SalidaResponse,
     status_code=status.HTTP_200_OK,
+    responses=_SALIDA_ERROR_RESPONSES,
     dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
 )
 def validar_salida(

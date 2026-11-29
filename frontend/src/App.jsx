@@ -10,7 +10,11 @@ import { PanelOperador } from "./components/PanelOperador.jsx";
 import Alert from "./components/Alert.jsx";
 import { IconLogOut } from "./components/Icons.jsx";
 
-function OperatorExperience({ accessToken, onLogout, username }) {
+function OperatorExperience({ onLogout, username }) {
+  const intentoAdmin =
+    typeof window !== "undefined" &&
+    window.location.pathname.startsWith("/admin");
+
   return (
     <section className="operator-shell">
       <header className="topbar">
@@ -36,13 +40,15 @@ function OperatorExperience({ accessToken, onLogout, username }) {
         </div>
       </header>
       <main className="main-container">
-        <div className="operator-notice-bar">
-          <Alert variant="warning">
-            Acceso al panel administrativo denegado. El rol OPERADOR solo puede
-            usar el panel de operación.
-          </Alert>
-        </div>
-        <PanelOperador accessToken={accessToken} />
+        {intentoAdmin && (
+          <div className="operator-notice-bar">
+            <Alert variant="warning">
+              Acceso al panel administrativo denegado. El rol OPERADOR solo puede
+              usar el panel de operación.
+            </Alert>
+          </div>
+        )}
+        <PanelOperador />
       </main>
     </section>
   );
@@ -51,7 +57,6 @@ function OperatorExperience({ accessToken, onLogout, username }) {
 export default function App() {
   const [health, setHealth] = useState({ status: "loading", message: "" });
   const {
-    accessToken,
     error,
     isAuthenticated,
     isLoading,
@@ -121,7 +126,6 @@ export default function App() {
             fallback={<AccessDenied onLogout={logout} username={user.username} />}
           >
             <OperatorExperience
-              accessToken={accessToken}
               onLogout={logout}
               username={user.username}
             />

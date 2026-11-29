@@ -200,7 +200,8 @@ def test_exit_rejects_vehicle_missing_from_registry(db_session: Session) -> None
         ValidarSalidaVehiculoUseCase(db_session).ejecutar("ZZZ999", carril.id)
 
     assert error.value.status_code == 409
-    assert "PLACA_NO_ESTA_DENTRO" in str(error.value.detail)
+    assert error.value.detail["codigo"] == "PLACA_NO_ESTA_DENTRO"
+    assert "mensaje" in error.value.detail
 
 
 @pytest.mark.parametrize(

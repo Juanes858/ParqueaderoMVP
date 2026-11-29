@@ -17,7 +17,6 @@ const VENTANAS = [
 ];
 
 export function PanelOperador({
-  accessToken,
   estadoInicial = PANEL_INICIAL,
 } = {}) {
   const {
@@ -67,7 +66,7 @@ export function PanelOperador({
     manejarSubidaImagen,
     validarSalida,
     copiarCodigo,
-  } = useOperatorController({ accessToken, estadoInicial });
+  } = useOperatorController({ estadoInicial });
 
   return (
     <section className="operador-layout">
