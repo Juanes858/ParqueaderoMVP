@@ -110,7 +110,7 @@ export default function ActiveVehiclesView({
           <span className="field-label">Buscar por placa o referencia</span>
           <input
             onChange={(event) => onChangeFiltroTexto(event.target.value.toUpperCase())}
-            placeholder="Ej. ABC123 o PAY-8492"
+            placeholder="Ej. ABC123 o REF-A7K9M2P4"
             value={filtroTexto}
           />
         </label>

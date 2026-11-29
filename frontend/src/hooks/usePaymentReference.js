@@ -1,16 +1,33 @@
 import { useCallback, useState } from "react";
 
-import {
-  confirmPaymentReference,
-  validatePaymentReference,
-} from "../api/paymentService.js";
-import { formatearFechaHora } from "../utils/formatters.js";
+import { validatePaymentCode } from "../api/paymentService.js";
+
+function resolverMensajeErrorCodigo(requestError) {
+  const codigo = requestError?.codigo ?? requestError?.detail?.codigo ?? null;
+  const mensaje =
+    requestError?.mensaje ??
+    requestError?.detail?.mensaje ??
+    requestError?.message;
+
+  if (codigo === "REFERENCIA_NO_ENCONTRADA") {
+    return mensaje || "No existe ningún cobro asociado a ese código de referencia.";
+  }
+  if (codigo === "REFERENCIA_YA_USADA") {
+    return (
+      mensaje ||
+      "El código de referencia ya fue validado y pagado; no puede reutilizarse."
+    );
+  }
+  if (codigo === "COBRO_NO_PAGABLE") {
+    return mensaje || "El cobro asociado no admite pago en su estado actual.";
+  }
+  return mensaje || "No fue posible validar el código de referencia.";
+}
 
 export function usePaymentReference({ onPaymentConfirmed, onToast } = {}) {
   const [codigo, setCodigo] = useState("");
   const [detalle, setDetalle] = useState(null);
-  const [loadingLookup, setLoadingLookup] = useState(false);
-  const [loadingConfirm, setLoadingConfirm] = useState(false);
+  const [loadingValidate, setLoadingValidate] = useState(false);
   const [error, setError] = useState("");
   const [confirmadoMsg, setConfirmadoMsg] = useState("");
 
@@ -21,91 +38,53 @@ export function usePaymentReference({ onPaymentConfirmed, onToast } = {}) {
     setConfirmadoMsg("");
   }, []);
 
-  const consultarCodigo = useCallback(async (rawCode) => {
-    const limpio = String(rawCode ?? codigo).trim().toUpperCase();
-    if (!limpio) {
-      setError("Ingresa el código de referencia de pago (ej. PAY-8492).");
-      return null;
-    }
+  const validarPago = useCallback(
+    async (rawCode) => {
+      const limpio = String(rawCode ?? codigo).trim().toUpperCase();
+      if (!limpio) {
+        setError("Ingresa el código de referencia de pago (ej. REF-A7K9M2P4).");
+        return null;
+      }
 
-    setLoadingLookup(true);
-    setError("");
-    setConfirmadoMsg("");
-    try {
-      const resultado = await validatePaymentReference(limpio);
-      setDetalle(resultado);
-      setCodigo(resultado.codigo_referencia || limpio);
-      return resultado;
-    } catch (requestError) {
-      setDetalle(null);
-      setError(
-        requestError?.message || "No se encontró ese código de referencia.",
-      );
-      return null;
-    } finally {
-      setLoadingLookup(false);
-    }
-  }, [codigo]);
-
-  const confirmarPago = useCallback(async () => {
-    if (!detalle?.codigo_referencia) return null;
-    if (detalle.estado_referencia === "PAGADA") {
-      const fechaTexto = detalle.pagado_en
-        ? ` el ${formatearFechaHora(detalle.pagado_en)}`
-        : "";
-      setError(
-        `El código de referencia ${detalle.codigo_referencia} ya fue validado y pagado${fechaTexto}.`,
-      );
-      return null;
-    }
-
-    setLoadingConfirm(true);
-    setError("");
-    try {
-      const pago = await confirmPaymentReference(detalle.codigo_referencia);
-      setDetalle((prev) =>
-        prev
-          ? {
-              ...prev,
-              estado_referencia: "PAGADA",
-              monto_a_cobrar: pago.monto_pagado,
-              pagado_en: pago.pagado_en,
-              puede_confirmar: false,
-              puede_salir: true,
-            }
-          : prev,
-      );
-      setConfirmadoMsg(
-        `Pago confirmado (${pago.codigo_referencia}). Salida habilitada para ${pago.placa}.`,
-      );
-      onToast?.({
-        variant: "success",
-        title: "Pago validado",
-        message: `Referencia ${pago.codigo_referencia} marcada como PAGADA.`,
-      });
-      onPaymentConfirmed?.(pago);
-      return pago;
-    } catch (requestError) {
-      setError(requestError?.message || "No fue posible confirmar el pago.");
-      return null;
-    } finally {
-      setLoadingConfirm(false);
-    }
-  }, [detalle, onPaymentConfirmed, onToast]);
+      setLoadingValidate(true);
+      setError("");
+      setConfirmadoMsg("");
+      try {
+        const pago = await validatePaymentCode(limpio);
+        setDetalle(pago);
+        setCodigo(pago.codigo_referencia || limpio);
+        setConfirmadoMsg(
+          `Pago validado (${pago.codigo_referencia}). Salida habilitada para ${pago.placa}.`,
+        );
+        onToast?.({
+          variant: "success",
+          title: "Pago validado",
+          message: `Referencia ${pago.codigo_referencia} marcada como ${pago.estado_cobro || "PAGADO"}.`,
+        });
+        onPaymentConfirmed?.(pago);
+        return pago;
+      } catch (requestError) {
+        setDetalle(null);
+        setError(resolverMensajeErrorCodigo(requestError));
+        return null;
+      } finally {
+        setLoadingValidate(false);
+      }
+    },
+    [codigo, onPaymentConfirmed, onToast],
+  );
 
   return {
     codigo,
     setCodigo: (value) => setCodigo(String(value || "").toUpperCase()),
     detalle,
     setDetalle,
-    loadingLookup,
-    loadingConfirm,
+    loadingValidate,
     error,
     setError,
     confirmadoMsg,
     setConfirmadoMsg,
     reset,
-    consultarCodigo,
-    confirmarPago,
+    validarPago,
   };
 }

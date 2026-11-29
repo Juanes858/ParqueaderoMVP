@@ -5,7 +5,7 @@ import { formatearCOP, formatearFechaHora } from "../../utils/formatters.js";
 import { normalizarPlaca } from "../../utils/plate.js";
 import Alert from "../Alert.jsx";
 import { EstadoBadge } from "../EstadoBadge.jsx";
-import { IconCheckCircle, IconSearch } from "../Icons.jsx";
+import { IconCheckCircle } from "../Icons.jsx";
 
 export default function CashValidationView({
   initialCode = "",
@@ -21,14 +21,12 @@ export default function CashValidationView({
     codigo,
     setCodigo,
     detalle,
-    loadingLookup,
-    loadingConfirm,
+    loadingValidate,
     error,
     setError,
     confirmadoMsg,
     reset,
-    consultarCodigo,
-    confirmarPago,
+    validarPago,
   } = usePaymentReference({ onPaymentConfirmed, onToast });
 
   const [placaSalida, setPlacaSalida] = useState(initialPlate);
@@ -39,9 +37,9 @@ export default function CashValidationView({
     setPlacaSalida(initialPlate || "");
   }, [initialCode, initialPlate, reset]);
 
-  async function handleBuscar(event) {
+  async function handleValidar(event) {
     event.preventDefault();
-    const resultado = await consultarCodigo();
+    const resultado = await validarPago();
     if (resultado?.placa) {
       setPlacaSalida(resultado.placa);
     }
@@ -62,22 +60,15 @@ export default function CashValidationView({
     }
   }
 
-  const estadoBadgeKey =
-    detalle?.estado_referencia === "PAGADA"
-      ? "LISTO_PARA_SALIR"
-      : detalle?.estado_referencia === "PENDIENTE"
-        ? "PENDIENTE_PAGO"
-        : "EN_PARQUEADERO";
-
   return (
     <section className="card">
       <div className="section-heading">
         <div>
           <p className="eyebrow eyebrow-accent">Caja y validación por referencia</p>
-          <h2>Liquidación de pago y autorización de salida</h2>
+          <h2>Validación de pago y autorización de salida</h2>
           <p className="muted">
-            Consulta el código de referencia del ticket, liquida el valor según el
-            tiempo transcurrido y confirma el pago para habilitar la salida.
+            Ingresa el código de referencia del ticket y pulsa Validar pago para
+            registrar el pase diario y habilitar la salida.
           </p>
         </div>
       </div>
@@ -86,23 +77,23 @@ export default function CashValidationView({
         {error && <Alert variant="error">{error}</Alert>}
         {confirmadoMsg && <Alert variant="success">{confirmadoMsg}</Alert>}
 
-        <form className="reference-lookup-form" onSubmit={handleBuscar}>
+        <form className="reference-lookup-form" onSubmit={handleValidar}>
           <label className="field" style={{ flex: 1 }}>
-            <span className="field-label">Código de Referencia de Pago</span>
+            <span className="field-label">Código de referencia</span>
             <input
               data-testid="caja-input-codigo-referencia"
               onChange={(event) => setCodigo(event.target.value)}
-              placeholder="PAY-8492"
+              placeholder="REF-A7K9M2P4"
               value={codigo}
             />
           </label>
           <button
             className="button button-primary"
-            disabled={loadingLookup}
+            disabled={loadingValidate}
             type="submit"
           >
-            <IconSearch />
-            {loadingLookup ? "Consultando..." : "Consultar referencia"}
+            <IconCheckCircle />
+            {loadingValidate ? "Validando..." : "Validar pago"}
           </button>
         </form>
 
@@ -113,69 +104,34 @@ export default function CashValidationView({
                 <span className="eyebrow">
                   Vehículo asociado · {detalle.codigo_referencia}
                 </span>
-                <h3>
-                  {detalle.placa} · {detalle.tipo_vehiculo}
-                </h3>
+                <h3>{detalle.placa}</h3>
               </div>
-              <EstadoBadge estado={estadoBadgeKey} />
+              <EstadoBadge estado="LISTO_PARA_SALIR" />
             </div>
 
             <div className="validation-detail-grid">
               <div className="metric-tile">
-                <p className="metric-tile-label">Hora de entrada</p>
+                <p className="metric-tile-label">Valor pagado</p>
+                <p className="metric-tile-value tabular-nums">
+                  {formatearCOP(detalle.valor_pagado)}
+                </p>
+              </div>
+              <div className="metric-tile">
+                <p className="metric-tile-label">Pagado en</p>
                 <p className="validation-tile-text tabular-nums">
-                  {formatearFechaHora(detalle.hora_entrada)}
+                  {formatearFechaHora(detalle.pagado_en)}
                 </p>
               </div>
               <div className="metric-tile">
-                <p className="metric-tile-label">Tiempo total</p>
-                <p className="metric-tile-value tabular-nums">
-                  {detalle.tiempo_formateado}
-                </p>
-              </div>
-              <div className="metric-tile">
-                <p className="metric-tile-label">Monto calculado</p>
-                <p className="metric-tile-value tabular-nums">
-                  {formatearCOP(detalle.monto_a_cobrar)}
+                <p className="metric-tile-label">Pase vigente hasta</p>
+                <p className="validation-tile-text tabular-nums">
+                  {formatearFechaHora(detalle.vence_pase_en)}
                 </p>
               </div>
             </div>
 
-            <div className="reference-ticket-meta">
-              <span>
-                Tarifa: <strong>{detalle.tarifa_nombre}</strong> (
-                {formatearCOP(detalle.tarifa_valor)})
-              </span>
-              <span>Gracia: {detalle.tiempo_gracia_min} min</span>
-              <span>Sede: {detalle.sede_nombre}</span>
-            </div>
-
-            {detalle.estado_referencia === "PAGADA" && !confirmadoMsg && (
-              <Alert variant="info">
-                Esta referencia ya se encuentra <strong>PAGADA</strong>
-                {detalle.pagado_en
-                  ? ` (validada el ${formatearFechaHora(detalle.pagado_en)})`
-                  : ""}
-                . No se puede cobrar nuevamente.
-              </Alert>
-            )}
-
-            <div className="btn-group">
-              {detalle.puede_confirmar && (
-                <button
-                  className="button button-primary"
-                  disabled={loadingConfirm}
-                  onClick={confirmarPago}
-                  type="button"
-                >
-                  <IconCheckCircle />
-                  {loadingConfirm
-                    ? "Confirmando..."
-                    : `Confirmar pago (${formatearCOP(detalle.monto_a_cobrar)})`}
-                </button>
-              )}
-
-              {detalle.puede_salir && (
+            {detalle.salida_habilitada && (
+              <div className="btn-group">
                 <button
                   className="button button-navy"
                   disabled={loadingExit || !carrilSalidaId}
@@ -184,8 +140,8 @@ export default function CashValidationView({
                 >
                   {loadingExit ? "Registrando salida..." : "Registrar salida ahora"}
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 
