@@ -127,8 +127,9 @@ docker compose run --rm api pytest -v
 docker compose run --rm api ruff check .
 ```
 
-La suite de integración usa PostgreSQL y mantiene como `xfail` estricto los
-flujos pendientes de HU-12 y la generación automática de cobro de S-05.
+La suite de integración corre contra PostgreSQL real sin casos `xfail`
+pendientes e incluye pruebas de anti-passback, salida con deuda (RN-06 y S-05),
+código de referencia por ingreso, CRUD completo de tarifas y reloj del servidor.
 
 Backend local, desde `backend/`:
 
@@ -260,17 +261,26 @@ Las rutas administrativas requieren un JWT con rol `ADMINISTRADOR`:
 
 - `GET /tarifas/` lista las versiones históricas y vigentes; acepta filtros
   opcionales `sede_id`, `tipo_vehiculo` (`CARRO` o `MOTO`) y `franja`
-  (`DIURNA` o `NOCTURNA`). `POST /tarifas/` crea una tarifa o una nueva versión.
-  RN-02 exige que la tarifa diurna sea estrictamente mayor que la nocturna;
-  RN-07 cierra la vigencia anterior al día previo al inicio de la nueva.
+  (`DIURNA` o `NOCTURNA`). `GET /tarifas/{tarifa_id}` consulta el detalle por
+  ID. `POST /tarifas/` crea una tarifa o una nueva versión (`valor >= 0`,
+  permitiendo `0` para `MOTO` por RN-01). RN-02 exige que la tarifa nocturna sea
+  estrictamente menor que la diurna; RN-07 cierra la vigencia anterior al día
+  previo al inicio de la nueva. `PUT /tarifas/{tarifa_id}` actualiza campos
+  permitidos (bloquea cambiar `valor` si la tarifa tiene cobros asociados y
+  valida solapamiento de vigencias) y `DELETE /tarifas/{tarifa_id}` elimina
+  tarifas sin cobros ni vehículos vigentes dentro de la sede.
 - `GET /sedes/` lista sedes para selección. `GET /sedes/{sede_id}/cupos`
   consulta sus cupos y `PUT` en la misma ruta actualiza `cupos_carro` y
   `cupos_moto`; ambos valores deben ser mayores o iguales a cero.
 - `GET /consultas/eventos` filtra eventos por `placa`, `desde` y `hasta`.
   `GET /consultas/cobros` acepta esos filtros y `estado` (`PENDIENTE`,
-  `PAGADO`, `ANULADO` o `VENCIDO`). Las placas se normalizan a mayúsculas;
-  ambas consultas aceptan `page` (desde 1) y `page_size` (de 1 a 100), y
-  devuelven `items`, `total`, `page`, `page_size` y `total_pages`.
+  `PAGADO`, `ANULADO` o `VENCIDO`). Las placas se normalizan con
+  `ClasificadorPlaca.normalizar`; ambas consultas aceptan `page` (desde 1) y
+  `page_size` (de 1 a 100), devolviendo `items`, `total`, `page`, `page_size` y
+  `total_pages`. También incluye `DELETE /consultas/eventos/{evento_id}`,
+  `DELETE /consultas/cobros/{cobro_id}` y `DELETE /consultas/vehiculos/{placa}`
+  para limpieza administrativa, además de `GET /consultas/ingresos-diarios` (o
+  resumen diario).
 - `GET /configuracion/operativa` consulta los horarios diurno/nocturno y el
   umbral LPR. `PUT` en la misma ruta actualiza los valores de forma persistente;
   las franjas deben cubrir las 24 horas sin huecos ni solapamientos, y el umbral
@@ -298,22 +308,25 @@ ingresos sin reiniciar la API.
 Las rutas de ingreso requieren el rol `OPERADOR` y registran el evento de
 acceso junto con el flujo de cobro de HU-19:
 
-- `POST /accesos/entrada` conserva el contrato existente: recibe `evento_id`,
-  `placa`, `carril_id` y `ocurrido_en`. `confianza_lpr` sigue siendo opcional
-  (por defecto `1.0`).
+- `POST /accesos/entrada` recibe `evento_id`, `placa`, `carril_id` y campos
+  opcionales `ocurrido_en` (si se omite, el servidor usa el reloj inyectado),
+  `confianza_lpr` (por defecto `1.0`), `lectura_manual` y `foto_url`. El
+  frontend no envía `ocurrido_en`.
 - `POST /accesos/entrada/simulada` usa el lector simulado. Requiere `carril_id`;
   `evento_id`, `ocurrido_en`, `placa` y `confianza_lpr` son opcionales. Si no
   se especifica la placa o la confianza, el simulador las genera.
+- `GET /carriles` (con filtro opcional `?sentido=ENTRADA|SALIDA`) admite los
+  roles `OPERADOR` y `ADMINISTRADOR` para poblar selectores de carril.
 
-Ambas rutas responden con el mismo esquema. Una confianza menor que
-`LPR_CONFIDENCE_THRESHOLD` se rechaza con HTTP 422, salvo que
-`lectura_manual` sea `true` en la ruta compatible `/entrada`. El ingreso manual
-completo sigue fuera del alcance de HU-06 (HU-12). Reutilizar un `evento_id`
-registrado devuelve HTTP 409. Los esquemas y ejemplos están disponibles en
-Swagger: http://localhost:8000/docs.
+Todas las rutas de ingreso y salida normalizan las placas con
+`ClasificadorPlaca.normalizar` (mayúsculas, sin espacios ni guiones) antes de
+aplicar la regex colombiana (`^(?:[A-Z]{3}\d{3}|[A-Z]{3}\d{2}[A-Z])$`) y
+devuelven `tipo_vehiculo` (`CARRO` o `MOTO`). Reutilizar un `evento_id`
+registrado devuelve HTTP 409 (`EVENTO_DUPLICADO`). Los esquemas y ejemplos están
+disponibles en Swagger: http://localhost:8000/docs.
 
-La cadena de validación aplica confianza, cupo y estado del pase en ese orden.
-El validador de cupo es no bloqueante hasta que se implemente HU-13. Consulta
+La cadena de validación aplica en orden: confianza → anti-passback → cupo
+(con ocupación real de vehículos actualmente dentro) → pase vigente. Consulta
 [docs/patron-chain-of-responsibility.md](docs/patron-chain-of-responsibility.md)
 para extenderla.
 
@@ -323,8 +336,9 @@ para extenderla.
 `imagen` y `carril_id`. También acepta `placa_simulada` y
 `confianza_simulada`; ambos tienen prioridad sobre los datos inferidos del
 nombre del archivo.
-El panel obtiene los carriles persistidos mediante `GET /accesos/carriles` y
-separa el carril de entrada del de salida.
+El panel obtiene los carriles mediante `GET /carriles?sentido=ENTRADA|SALIDA` y
+opera mediante vista de estado + 4 modales (`Registrar ingreso`, `Validar salida`,
+`Pago / Validar código` y `Lectura manual`).
 
 El archivo simulado usa el nombre `PLACA_CONFIANZA.ext`, por ejemplo
 `ABC123_0.92.jpg`. La placa y la confianza pueden controlarse por los campos
@@ -335,11 +349,42 @@ Las variables `LPR_READER_TYPE`, `LPR_IMAGE_STORAGE_PATH` y
 `LPR_IMAGE_MAX_BYTES` configuran el adaptador, el volumen local y el límite.
 La ruta guardada se registra en `evento_acceso.foto_url`.
 
-### HU-11: pago efectivo y pase vigente
+### Flujo de pago por código de referencia (AUD-04 / HU-11)
 
-El operador registra pagos idempotentes en `POST /pagos/efectivo`. El contrato,
-las reglas del State del cobro y la vigencia del pase se documentan en
-[docs/pagos-hu-11.md](docs/pagos-hu-11.md).
+Al registrar el ingreso de un `CARRO` con cobro `PENDIENTE`, el sistema genera un
+código único `codigo_referencia` (`REF-` + 8 caracteres alfanuméricos sin
+ambiguos) asociado exclusivamente a ese cobro.
+
+1. El operador consulta cobros pendientes en `GET /pagos/pendientes` o copia el
+   `codigo_referencia` emitido en el ingreso.
+2. En caja, valida el pago con `POST /pagos/validar` enviando
+   `{ "codigo_referencia": "REF-XXXXXXXX" }`: el sistema marca el cobro como
+   `PAGADO`, registra el `Pago` y emite el `Pase` diario vigente hasta el fin
+   del día operativo actual (`06:00` en `America/Bogota`). También se mantiene
+   `POST /pagos/efectivo` para registro por `cobro_id`.
+3. En `POST /accesos/salida`, si el vehículo está dentro y es `CARRO`:
+   - Se rechaza si existe cualquier cobro `PENDIENTE` en esa sede (incluyendo
+     días operativos anteriores, RN-06).
+   - Si cruzó las `06:00` sin pase vigente ni cobro del día actual, genera el
+     cobro `PENDIENTE` del nuevo día operativo (S-05) y rechaza la salida hasta
+     su validación en caja.
+
+El detalle del contrato y modelo de transición se documenta en
+[docs/pagos-hu-11.md](docs/pagos-hu-11.md) y [docs/modelo-de-datos.md](docs/modelo-de-datos.md).
+
+### Códigos de error estructurados
+
+Las respuestas de error de dominio, accesos, pagos y tarifas devuelven `detail`
+como `{ "codigo": "...", "mensaje": "..." }`:
+
+- `CONFIANZA_LPR_INSUFICIENTE` (`422`): confianza menor al umbral configurado.
+- `PLACA_INVALIDA` (`422`): la placa no cumple el formato colombiano.
+- `PLACA_YA_DENTRO` (`409`): anti-passback al intentar reingresar sin salida previa.
+- `PLACA_NO_ESTA_DENTRO` (`409`): intento de salida sin ingreso previo dentro de la sede.
+- `CUPO_LLENO` (`409`) y `SIN_CUPOS_CONFIGURADOS` (`409`): restricción de cupos de la sede.
+- `TARIFA_NO_CONFIGURADA` (`409`): no existe tarifa activa para sede/vehículo/franja.
+- `TARIFA_EN_USO` (`409`), `TARIFA_CON_VEHICULOS_DENTRO` (`409`), `VIGENCIA_SOLAPADA` (`409`), `TARIFA_DUPLICADA` (`409`), `RN_02` (`400`), `TARIFA_NO_ENCONTRADA` (`404`).
+- `REFERENCIA_NO_ENCONTRADA` (`404`), `REFERENCIA_YA_USADA` (`409`).
 
 ## Flujo Git y commits
 
