@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Define POSTGRES_DB en .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Define POSTGRES_USER en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build:
+      context: ./backend
+    environment:
+      APP_NAME: ${APP_NAME:?Define APP_NAME en .env}
+      APP_ENV: ${APP_ENV:?Define APP_ENV en .env}
+      DATABASE_URL: ${DATABASE_URL:?Define DATABASE_URL en .env}
+      OPERATING_DAY_START: ${OPERATING_DAY_START:?Define OPERATING_DAY_START en .env}
+      DAYTIME_START: ${DAYTIME_START:?Define DAYTIME_START en .env}
+      DAYTIME_END: ${DAYTIME_END:?Define DAYTIME_END en .env}
+      NIGHTTIME_START: ${NIGHTTIME_START:?Define NIGHTTIME_START en .env}
+      NIGHTTIME_END: ${NIGHTTIME_END:?Define NIGHTTIME_END en .env}
+      OPERATING_TIMEZONE: ${OPERATING_TIMEZONE:?Define OPERATING_TIMEZONE en .env}
+      LPR_CONFIDENCE_THRESHOLD: ${LPR_CONFIDENCE_THRESHOLD:?Define LPR_CONFIDENCE_THRESHOLD en .env}
+      LPR_READER_TYPE: ${LPR_READER_TYPE:?Define LPR_READER_TYPE en .env}
+      LPR_IMAGE_STORAGE_PATH: ${LPR_IMAGE_STORAGE_PATH:?Define LPR_IMAGE_STORAGE_PATH en .env}
+      LPR_IMAGE_MAX_BYTES: ${LPR_IMAGE_MAX_BYTES:?Define LPR_IMAGE_MAX_BYTES en .env}
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:?Define SEED_ADMIN_USERNAME en .env}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?Define SEED_ADMIN_PASSWORD en .env}
+      SEED_OPERADOR_USERNAME: ${SEED_OPERADOR_USERNAME:?Define SEED_OPERADOR_USERNAME en .env}
+      SEED_OPERADOR_PASSWORD: ${SEED_OPERADOR_PASSWORD:?Define SEED_OPERADOR_PASSWORD en .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://parqueaderomvp-front.vercel.app,http://localhost:5173,http://127.0.0.1:5173}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - plate_images:/app/storage/placas
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  postgres_data:
+  plate_images:
