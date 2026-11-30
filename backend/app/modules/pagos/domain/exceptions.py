@@ -24,3 +24,7 @@ class PagoNoPermitidoError(Exception):
 
 class PaseNoEncontradoError(Exception):
     """El pago confirmado no tiene el pase asociado esperado."""
+
+
+class IntentoPagoNoEncontradoError(Exception):
+    """No existe el intento de pago para la referencia indicada."""

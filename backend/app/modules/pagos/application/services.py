@@ -19,12 +19,15 @@ from app.modules.pagos.domain.entities import Pago
 from app.modules.pagos.domain.exceptions import (
     CobroNoEncontradoError,
     CobroYaPagadoError,
+    IntentoPagoNoEncontradoError,
     PagoCobroDuplicadoError,
     PagoDuplicadoError,
     PagoNoPermitidoError,
     PaseNoEncontradoError,
     ReferenciaPagoEnUsoError,
 )
+from app.modules.pagos.domain.pasarela import PasarelaPago
+from app.modules.pagos.infrastructure.models import IntentoPago
 from app.modules.pagos.infrastructure.repositories import SqlAlchemyPagoRepository
 from app.modules.pases.domain.entities import Pase
 from app.modules.pases.infrastructure.repositories import SqlAlchemyPaseRepository
@@ -60,6 +63,43 @@ class ResultadoValidarCodigoPago:
     salida_habilitada: bool
 
 
+@dataclass(frozen=True)
+class ResultadoIntencionPago:
+    intento_id: UUID
+    cobro_id: UUID
+    referencia_pasarela: str
+    medio: str
+    valor: Decimal
+    estado: str
+    creado_en: datetime
+
+
+@dataclass(frozen=True)
+class ResultadoConfirmacionPago:
+    intento_id: UUID
+    referencia_pasarela: str
+    estado_intento: str
+    aprobado: bool
+    cobro_id: UUID
+    estado_cobro: str
+    pago_id: UUID | None
+    pase_id: UUID | None
+    medio: str
+    valor_pagado: Decimal | None
+    codigo_referencia: str | None
+    placa: str
+    dia_operativo: date | None
+    pagado_en: datetime | None
+    vence_pase_en: datetime | None
+    salida_habilitada: bool
+    repetido: bool
+    motivo: str
+
+
+_MEDIOS_PAGO_VALIDOS = frozenset({"EFECTIVO", "TARJETA", "PSE", "NEQUI"})
+_MEDIOS_PASARELA_VALIDOS = frozenset({"TARJETA", "PSE", "NEQUI"})
+
+
 class RegistrarPagoEfectivoUseCase:
     def __init__(self, db: Session, clock: Clock | None = None) -> None:
         self._db = db
@@ -71,7 +111,12 @@ class RegistrarPagoEfectivoUseCase:
         self,
         cobro_id: UUID,
         referencia_pago: str,
+        *,
+        medio: str = "EFECTIVO",
+        commit: bool = True,
     ) -> ResultadoPagoEfectivo:
+        if medio not in _MEDIOS_PAGO_VALIDOS:
+            raise PagoNoPermitidoError(f"Medio de pago no permitido: {medio}.")
         referencia = referencia_pago.strip()
         if not referencia:
             raise PagoNoPermitidoError("La referencia de pago es obligatoria.")
@@ -139,7 +184,7 @@ class RegistrarPagoEfectivoUseCase:
         pago = Pago(
             id=uuid4(),
             cobro_id=cobro.id,
-            medio="EFECTIVO",
+            medio=medio,
             valor=cobro.valor,
             referencia_pasarela=referencia,
             pagado_en=pagado_en,
@@ -178,7 +223,8 @@ class RegistrarPagoEfectivoUseCase:
                 ) from None
             return self._resultado_existente(existente)
 
-        self._db.commit()
+        if commit:
+            self._db.commit()
         return ResultadoPagoEfectivo(
             pago_id=pago.id,
             cobro_id=cobro.id,
@@ -269,4 +315,209 @@ class ValidarPagoPorCodigoUseCase:
             pagado_en=resultado.pagado_en,
             vence_pase_en=resultado.vence_pase_en,
             salida_habilitada=True,
+        )
+
+
+class CrearIntencionPagoUseCase:
+    def __init__(
+        self,
+        db: Session,
+        pasarela: PasarelaPago,
+        clock: Clock | None = None,
+    ) -> None:
+        self._db = db
+        self._pasarela = pasarela
+        self._clock = clock or SystemClock()
+
+    def ejecutar(self, cobro_id: UUID, medio: str) -> ResultadoIntencionPago:
+        if medio not in _MEDIOS_PASARELA_VALIDOS:
+            raise PagoNoPermitidoError(
+                f"El medio {medio} no está habilitado para pago por pasarela."
+            )
+
+        cobro = self._db.scalar(
+            select(Cobro)
+            .where(Cobro.id == cobro_id)
+            .with_for_update()
+        )
+        if cobro is None:
+            raise CobroNoEncontradoError("El cobro solicitado no existe.")
+        if cobro.estado == "PAGADO":
+            raise CobroYaPagadoError("El cobro ya fue pagado.")
+        if cobro.estado != "PENDIENTE":
+            raise PagoNoPermitidoError(
+                f"El cobro en estado {cobro.estado} no admite iniciar pago."
+            )
+        if cobro.valor <= Decimal("0.00"):
+            raise PagoNoPermitidoError(
+                "No se puede iniciar un pago para un cobro de valor cero."
+            )
+
+        referencia = self._pasarela.crear_intencion(cobro.id, medio, cobro.valor)
+        creado_en = self._clock.now()
+        intento = IntentoPago(
+            id=uuid4(),
+            cobro_id=cobro.id,
+            medio=medio,
+            valor=cobro.valor,
+            referencia_pasarela=referencia,
+            estado="PENDIENTE",
+            creado_en=creado_en,
+        )
+        self._db.add(intento)
+        self._db.commit()
+
+        return ResultadoIntencionPago(
+            intento_id=intento.id,
+            cobro_id=intento.cobro_id,
+            referencia_pasarela=intento.referencia_pasarela,
+            medio=intento.medio,
+            valor=intento.valor,
+            estado=intento.estado,
+            creado_en=intento.creado_en,
+        )
+
+
+class ConfirmarPagoPasarelaUseCase:
+    def __init__(
+        self,
+        db: Session,
+        pasarela: PasarelaPago,
+        clock: Clock | None = None,
+    ) -> None:
+        self._db = db
+        self._pasarela = pasarela
+        self._clock = clock or SystemClock()
+
+    def ejecutar(self, referencia_pasarela: str) -> ResultadoConfirmacionPago:
+        referencia = referencia_pasarela.strip()
+        if not referencia:
+            raise IntentoPagoNoEncontradoError(
+                "La referencia de pasarela es obligatoria."
+            )
+
+        intento = self._db.scalar(
+            select(IntentoPago)
+            .where(IntentoPago.referencia_pasarela == referencia)
+            .with_for_update()
+        )
+        if intento is None:
+            raise IntentoPagoNoEncontradoError(
+                f"No existe un intento de pago para la referencia {referencia}."
+            )
+
+        cobro = self._db.get(Cobro, intento.cobro_id)
+        if cobro is None:
+            raise CobroNoEncontradoError("El cobro asociado al intento no existe.")
+
+        if intento.estado == "CONFIRMADO":
+            pago_existente = RegistrarPagoEfectivoUseCase(
+                self._db, self._clock
+            ).ejecutar(
+                cobro_id=intento.cobro_id,
+                referencia_pago=intento.referencia_pasarela,
+                medio=intento.medio,
+                commit=False,
+            )
+            return self._construir_aprobado(
+                intento=intento,
+                cobro=cobro,
+                pago_res=pago_existente,
+                repetido=True,
+                motivo="Pago ya confirmado previamente.",
+            )
+
+        if intento.estado == "RECHAZADO":
+            return self._construir_rechazado(
+                intento=intento,
+                cobro=cobro,
+                repetido=True,
+                motivo="Pago rechazado previamente por la pasarela.",
+            )
+
+        confirmacion = self._pasarela.confirmar(referencia)
+        if not confirmacion.aprobado:
+            intento.estado = "RECHAZADO"
+            self._db.commit()
+            return self._construir_rechazado(
+                intento=intento,
+                cobro=cobro,
+                repetido=False,
+                motivo=confirmacion.motivo,
+            )
+
+        pago_res = RegistrarPagoEfectivoUseCase(self._db, self._clock).ejecutar(
+            cobro_id=intento.cobro_id,
+            referencia_pago=intento.referencia_pasarela,
+            medio=intento.medio,
+            commit=False,
+        )
+        intento.estado = "CONFIRMADO"
+        self._db.commit()
+
+        return self._construir_aprobado(
+            intento=intento,
+            cobro=cobro,
+            pago_res=pago_res,
+            repetido=pago_res.repetido,
+            motivo=confirmacion.motivo,
+        )
+
+    @staticmethod
+    def _construir_aprobado(
+        *,
+        intento: IntentoPago,
+        cobro: Cobro,
+        pago_res: ResultadoPagoEfectivo,
+        repetido: bool,
+        motivo: str,
+    ) -> ResultadoConfirmacionPago:
+        return ResultadoConfirmacionPago(
+            intento_id=intento.id,
+            referencia_pasarela=intento.referencia_pasarela,
+            estado_intento=intento.estado,
+            aprobado=True,
+            cobro_id=cobro.id,
+            estado_cobro=pago_res.estado_cobro,
+            pago_id=pago_res.pago_id,
+            pase_id=pago_res.pase_id,
+            medio=pago_res.metodo_pago,
+            valor_pagado=pago_res.valor_pagado,
+            codigo_referencia=cobro.codigo_referencia,
+            placa=cobro.placa,
+            dia_operativo=pago_res.dia_operativo,
+            pagado_en=pago_res.pagado_en,
+            vence_pase_en=pago_res.vence_pase_en,
+            salida_habilitada=True,
+            repetido=repetido,
+            motivo=motivo,
+        )
+
+    @staticmethod
+    def _construir_rechazado(
+        *,
+        intento: IntentoPago,
+        cobro: Cobro,
+        repetido: bool,
+        motivo: str,
+    ) -> ResultadoConfirmacionPago:
+        return ResultadoConfirmacionPago(
+            intento_id=intento.id,
+            referencia_pasarela=intento.referencia_pasarela,
+            estado_intento=intento.estado,
+            aprobado=False,
+            cobro_id=cobro.id,
+            estado_cobro=cobro.estado,
+            pago_id=None,
+            pase_id=None,
+            medio=intento.medio,
+            valor_pagado=None,
+            codigo_referencia=cobro.codigo_referencia,
+            placa=cobro.placa,
+            dia_operativo=None,
+            pagado_en=None,
+            vence_pase_en=None,
+            salida_habilitada=False,
+            repetido=repetido,
+            motivo=motivo,
         )

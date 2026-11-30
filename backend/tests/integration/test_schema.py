@@ -44,6 +44,7 @@ EXPECTED_TABLES = {
     "tarifa",
     "cobro",
     "pago",
+    "intento_pago",
     "usuario",
     "pase",
     "configuracion_operativa",

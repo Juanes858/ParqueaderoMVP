@@ -16,18 +16,27 @@ from app.modules.auth.domain.entities import Rol
 from app.modules.cobros.domain.states import TransicionCobroInvalidaError
 from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.pagos.application.services import (
+    ConfirmarPagoPasarelaUseCase,
+    CrearIntencionPagoUseCase,
     RegistrarPagoEfectivoUseCase,
     ValidarPagoPorCodigoUseCase,
 )
 from app.modules.pagos.domain.exceptions import (
     CobroNoEncontradoError,
     CobroYaPagadoError,
+    IntentoPagoNoEncontradoError,
     PagoNoPermitidoError,
     PaseNoEncontradoError,
     ReferenciaPagoEnUsoError,
 )
+from app.modules.pagos.domain.pasarela import PasarelaPago
+from app.modules.pagos.infrastructure.pasarela_simulada import SimuladorPasarela
 
 router = APIRouter(prefix="/pagos", tags=["Pagos"])
+
+
+def get_pasarela_pago() -> PasarelaPago:
+    return SimuladorPasarela()
 
 
 class PagoEfectivoRequest(BaseModel):
@@ -104,6 +113,57 @@ class ErrorDetallePagoResponse(BaseModel):
 
 class ErrorValidacionPagoResponse(BaseModel):
     detail: ErrorDetallePagoResponse
+
+
+class CrearIntencionPasarelaRequest(BaseModel):
+    cobro_id: UUID
+    medio: Literal["TARJETA", "PSE", "NEQUI"]
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class IntencionPasarelaResponse(BaseModel):
+    intento_id: UUID
+    cobro_id: UUID
+    referencia_pasarela: str
+    medio: Literal["TARJETA", "PSE", "NEQUI"]
+    valor: Decimal
+    estado: str
+    creado_en: datetime
+
+
+class ConfirmarPasarelaRequest(BaseModel):
+    referencia_pasarela: str = Field(min_length=1, max_length=64)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("referencia_pasarela", mode="before")
+    @classmethod
+    def normalizar_referencia_pasarela(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
+class ConfirmacionPasarelaResponse(BaseModel):
+    intento_id: UUID
+    referencia_pasarela: str
+    estado_intento: str
+    aprobado: bool
+    cobro_id: UUID
+    estado_cobro: str
+    pago_id: UUID | None = None
+    pase_id: UUID | None = None
+    medio: str
+    valor_pagado: Decimal | None = None
+    codigo_referencia: str | None = None
+    placa: str
+    dia_operativo: date | None = None
+    pagado_en: datetime | None = None
+    vence_pase_en: datetime | None = None
+    salida_habilitada: bool
+    repetido: bool
+    motivo: str
 
 
 @router.get(
@@ -288,4 +348,118 @@ def registrar_pago_efectivo(
         dia_operativo=resultado.dia_operativo,
         pagado_en=resultado.pagado_en,
         vence_pase_en=resultado.vence_pase_en,
+    )
+
+
+@router.post(
+    "/pasarela/intencion",
+    summary="Crear intención de pago en pasarela simulada",
+    response_model=IntencionPasarelaResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorValidacionPagoResponse},
+        status.HTTP_409_CONFLICT: {"model": ErrorValidacionPagoResponse},
+    },
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+def crear_intencion_pasarela(
+    payload: CrearIntencionPasarelaRequest,
+    db: Session = Depends(get_db),
+    clock: Clock = Depends(get_clock),
+    pasarela: PasarelaPago = Depends(get_pasarela_pago),
+) -> IntencionPasarelaResponse:
+    try:
+        resultado = CrearIntencionPagoUseCase(db, pasarela, clock).ejecutar(
+            cobro_id=payload.cobro_id,
+            medio=payload.medio,
+        )
+    except CobroNoEncontradoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"codigo": "COBRO_NO_ENCONTRADO", "mensaje": str(error)},
+        ) from error
+    except CobroYaPagadoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"codigo": "COBRO_YA_PAGADO", "mensaje": str(error)},
+        ) from error
+    except PagoNoPermitidoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"codigo": "COBRO_NO_PAGABLE", "mensaje": str(error)},
+        ) from error
+
+    return IntencionPasarelaResponse(
+        intento_id=resultado.intento_id,
+        cobro_id=resultado.cobro_id,
+        referencia_pasarela=resultado.referencia_pasarela,
+        medio=resultado.medio,
+        valor=resultado.valor,
+        estado=resultado.estado,
+        creado_en=resultado.creado_en,
+    )
+
+
+@router.post(
+    "/pasarela/confirmar",
+    summary="Confirmar pago en pasarela simulada (idempotente)",
+    response_model=ConfirmacionPasarelaResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorValidacionPagoResponse},
+        status.HTTP_409_CONFLICT: {"model": ErrorValidacionPagoResponse},
+    },
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+def confirmar_pago_pasarela(
+    payload: ConfirmarPasarelaRequest,
+    db: Session = Depends(get_db),
+    clock: Clock = Depends(get_clock),
+    pasarela: PasarelaPago = Depends(get_pasarela_pago),
+) -> ConfirmacionPasarelaResponse:
+    try:
+        resultado = ConfirmarPagoPasarelaUseCase(db, pasarela, clock).ejecutar(
+            payload.referencia_pasarela
+        )
+    except IntentoPagoNoEncontradoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"codigo": "INTENTO_NO_ENCONTRADO", "mensaje": str(error)},
+        ) from error
+    except CobroNoEncontradoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"codigo": "COBRO_NO_ENCONTRADO", "mensaje": str(error)},
+        ) from error
+    except (
+        CobroYaPagadoError,
+        PagoNoPermitidoError,
+        PaseNoEncontradoError,
+        ReferenciaPagoEnUsoError,
+        TransicionCobroInvalidaError,
+    ) as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"codigo": "COBRO_NO_PAGABLE", "mensaje": str(error)},
+        ) from error
+
+    return ConfirmacionPasarelaResponse(
+        intento_id=resultado.intento_id,
+        referencia_pasarela=resultado.referencia_pasarela,
+        estado_intento=resultado.estado_intento,
+        aprobado=resultado.aprobado,
+        cobro_id=resultado.cobro_id,
+        estado_cobro=resultado.estado_cobro,
+        pago_id=resultado.pago_id,
+        pase_id=resultado.pase_id,
+        medio=resultado.medio,
+        valor_pagado=resultado.valor_pagado,
+        codigo_referencia=resultado.codigo_referencia,
+        placa=resultado.placa,
+        dia_operativo=resultado.dia_operativo,
+        pagado_en=resultado.pagado_en,
+        vence_pase_en=resultado.vence_pase_en,
+        salida_habilitada=resultado.salida_habilitada,
+        repetido=resultado.repetido,
+        motivo=resultado.motivo,
     )
