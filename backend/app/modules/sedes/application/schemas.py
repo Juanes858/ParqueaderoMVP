@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,3 +18,18 @@ class CuposUpdate(BaseModel):
     cupos_moto: int = Field(ge=0)
 
     model_config = ConfigDict(extra="forbid")
+
+
+class OcupacionTipoResponse(BaseModel):
+    tipo_vehiculo: Literal["CARRO", "MOTO"]
+    capacidad: int
+    ocupados: int
+    libres: int
+    estado: Literal["DISPONIBLE", "LLENO"]
+
+
+class OcupacionSedeResponse(BaseModel):
+    sede_id: UUID
+    sede_nombre: str
+    carro: OcupacionTipoResponse
+    moto: OcupacionTipoResponse
