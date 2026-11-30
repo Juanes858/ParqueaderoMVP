@@ -36,6 +36,26 @@ vi.mock("../api/paymentService.js", () => ({
 vi.mock("../api/tariffService.js", () => ({
   listOperatorTariffs: vi.fn().mockResolvedValue([]),
 }));
+vi.mock("../api/capacityService.js", () => ({
+  getSiteOccupancy: vi.fn().mockResolvedValue({
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: 20,
+      ocupados: 12,
+      libres: 8,
+      estado: "DISPONIBLE",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: 10,
+      ocupados: 4,
+      libres: 6,
+      estado: "DISPONIBLE",
+    },
+  }),
+}));
 
 function renderConSesion(props = {}) {
   return render(
