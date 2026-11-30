@@ -11,6 +11,7 @@ const CONFIG_ESTADOS = {
   BAJA_CONFIANZA: { label: "Lectura con baja confianza", clase: "badge-warning" },
   PENDIENTE: { label: "PENDIENTE", clase: "badge-warning" },
   VIGENTE: { label: "VIGENTE", clase: "badge-success" },
+  PROGRAMADA: { label: "PROGRAMADA", clase: "badge-info" },
   ANULADO: { label: "ANULADO", clase: "badge-neutral" },
   VENCIDO: { label: "VENCIDO", clase: "badge-danger" },
   ACTIVA: { label: "Activa", clase: "badge-success" },

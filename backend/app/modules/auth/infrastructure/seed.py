@@ -1,13 +1,14 @@
-from datetime import datetime
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.clock import Clock, SystemClock
+from app.core.config import build_operating_day_configuration, settings
 from app.core.database import SessionLocal
+from app.core.operating_day import OperatingDayService
 from app.modules.accesos.infrastructure.models import Carril, Sede
 from app.modules.auth.domain.entities import Rol, Usuario
 from app.modules.auth.infrastructure.passwords import Argon2PasswordHasher
@@ -45,7 +46,11 @@ def seed_users(session: Session) -> None:
     session.commit()
 
 
-def seed_development_data(session: Session) -> None:
+def seed_development_data(
+    session: Session,
+    *,
+    clock: Clock | None = None,
+) -> None:
     site_name = "Sede Demo Parqueadero"
     site = session.scalar(select(Sede).where(Sede.nombre == site_name))
     if site is None:
@@ -69,7 +74,16 @@ def seed_development_data(session: Session) -> None:
         if lane is None:
             session.add(Carril(sede_id=site.id, sentido=direction))
 
-    start_date = datetime.now(ZoneInfo(settings.operating_timezone)).date()
+    operating_configuration = replace(
+        build_operating_day_configuration(),
+        operating_day_start=site.inicio_dia_operativo,
+        timezone=site.zona_horaria,
+    )
+    reloj = clock or SystemClock()
+    start_date = OperatingDayService(
+        reloj,
+        operating_configuration,
+    ).dia_operativo()
     tariffs = (
         ("CARRO", "DIURNA", Decimal("6000.00")),
         ("CARRO", "NOCTURNA", Decimal("4000.00")),
