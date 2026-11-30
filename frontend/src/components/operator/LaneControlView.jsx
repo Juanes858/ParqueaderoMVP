@@ -20,6 +20,8 @@ export default function LaneControlView({
   sinTarifasActivas,
   panel,
   ultimoTicket,
+  actualizacionOcupacion = 0,
+  onRefreshOcupacion,
   onOpenIngreso,
   onOpenSalida,
   onOpenPago,
@@ -29,9 +31,10 @@ export default function LaneControlView({
   const [ocupacion, setOcupacion] = useState(null);
   const [ocupacionCargando, setOcupacionCargando] = useState(false);
   const [ocupacionError, setOcupacionError] = useState("");
-  const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+  const [localActualizacion, setLocalActualizacion] = useState(0);
   const sedeId = carrilesEntrada.find((carril) => carril.id === carrilEntradaId)
     ?.sede_id;
+  const triggerOcupacion = actualizacionOcupacion + localActualizacion;
 
   useEffect(() => {
     let active = true;
@@ -44,7 +47,7 @@ export default function LaneControlView({
       };
     }
 
-    setOcupacion(null);
+    setOcupacion((prev) => (prev?.sede_id === sedeId ? prev : null));
     setOcupacionCargando(true);
     setOcupacionError("");
     getSiteOccupancy(sedeId)
@@ -64,7 +67,7 @@ export default function LaneControlView({
     return () => {
       active = false;
     };
-  }, [sedeId, actualizacionOcupacion]);
+  }, [sedeId, triggerOcupacion]);
 
   return (
     <div className="operator-hero-grid">
@@ -88,9 +91,13 @@ export default function LaneControlView({
             <button
               className="button button-secondary button-small"
               disabled={!sedeId || ocupacionCargando}
-              onClick={() =>
-                setActualizacionOcupacion((actual) => actual + 1)
-              }
+              onClick={() => {
+                if (onRefreshOcupacion) {
+                  onRefreshOcupacion();
+                } else {
+                  setLocalActualizacion((actual) => actual + 1);
+                }
+              }}
               type="button"
             >
               {ocupacionCargando ? "Actualizando..." : "Actualizar"}

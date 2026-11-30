@@ -14,6 +14,7 @@ import {
   registerExitByImage,
   registerSimulatedEntry,
 } from "../api/accessService.js";
+import { getSiteOccupancy } from "../api/capacityService.js";
 import { ApiError } from "../api/client.js";
 import { listCarriles } from "../api/carrilService.js";
 import { validatePaymentCode } from "../api/paymentService.js";
@@ -1110,4 +1111,136 @@ it("mantiene abierto el modal de salida mostrando el valor a pagar cuando la bar
   expect(
     screen.getByRole("dialog", { name: "Validar salida" }),
   ).toBeInTheDocument();
+});
+
+it("actualiza la ocupación de la sede tras un ingreso manual exitoso", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-ocp-1",
+    placa: "CAR001",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-ocp-1",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-OCP001",
+    tipo_vehiculo: "CARRO",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  await waitFor(() => expect(registerSimulatedEntry).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+});
+
+it("actualiza la ocupación de la sede tras un ingreso por imagen exitoso", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage.mockResolvedValueOnce({
+    placa: "CAR002",
+    tipo_vehiculo: "CARRO",
+    confianza_lpr: 0.95,
+    cobro_creado: true,
+    valor: "12000.00",
+    cobro_id: "cobro-ocp-2",
+    codigo_referencia: "REF-OCP002",
+    franja: "DIURNA",
+    tipo_movimiento: "ENTRADA",
+    barrera_abre: true,
+    ocurrido_en: "2026-03-10T10:05:00Z",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["png"], "CAR002_0.95.png", { type: "image/png" })],
+    },
+  });
+
+  await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+});
+
+it("actualiza la ocupación de la sede tras una salida manual exitosa", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExit.mockResolvedValueOnce({
+    placa: "CAR001",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T12:00:00Z",
+    cobro_id: "cobro-ocp-1",
+    valor: "12000.00",
+    codigo_referencia: "REF-OCP001",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
+
+  await waitFor(() => expect(registerExit).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
 });

@@ -86,6 +86,11 @@ export function useOperatorController({
     estadoInicial?.requiereManual ? "manual" : null,
   );
   const [prefillPago, setPrefillPago] = useState({ codigo: "", placa: "" });
+  const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+
+  const refrescarOcupacion = useCallback(() => {
+    setActualizacionOcupacion((actual) => actual + 1);
+  }, []);
 
   const limpiarMensajes = useCallback(() => {
     setMensajeError("");
@@ -408,6 +413,7 @@ export function useOperatorController({
         });
         setPlaca("");
         await refrescarVehiculosActivos();
+        refrescarOcupacion();
         return true;
       } catch (requestError) {
         aplicarErrorOperacion(requestError, {
@@ -427,6 +433,7 @@ export function useOperatorController({
       confianza,
       limpiarMensajes,
       placa,
+      refrescarOcupacion,
       refrescarVehiculosActivos,
       showToast,
     ],
@@ -512,6 +519,9 @@ export function useOperatorController({
           });
         }
         await refrescarVehiculosActivos();
+        if (data.tipo_movimiento !== "SALIDA" || data.barrera_abre) {
+          refrescarOcupacion();
+        }
         return data;
       } catch (requestError) {
         const placaDetectada =
@@ -543,6 +553,7 @@ export function useOperatorController({
       confianza,
       limpiarMensajes,
       placa,
+      refrescarOcupacion,
       refrescarVehiculosActivos,
       showToast,
     ],
@@ -613,9 +624,12 @@ export function useOperatorController({
         });
       }
       await refrescarVehiculosActivos();
+      if (abre) {
+        refrescarOcupacion();
+      }
       return data;
     },
-    [refrescarVehiculosActivos, showToast],
+    [refrescarOcupacion, refrescarVehiculosActivos, showToast],
   );
 
   const validarSalida = useCallback(
@@ -868,6 +882,8 @@ export function useOperatorController({
     limpiarMensajes,
     cargarDatosOperativos,
     refrescarVehiculosActivos,
+    actualizacionOcupacion,
+    refrescarOcupacion,
     buscarVehiculoActivo,
     registrarEntradaManual,
     confirmarPlacaManual,

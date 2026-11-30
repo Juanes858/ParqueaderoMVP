@@ -56,6 +56,8 @@ export function PanelOperador({
     irACajaConVehiculo,
     cargarDatosOperativos,
     refrescarVehiculosActivos,
+    actualizacionOcupacion,
+    refrescarOcupacion,
     buscarVehiculoActivo,
     registrarEntradaManual,
     confirmarPlacaManual,
@@ -104,6 +106,7 @@ export function PanelOperador({
 
       {ventanaActiva === "control" && (
         <LaneControlView
+          actualizacionOcupacion={actualizacionOcupacion}
           carrilEntradaId={carrilEntradaId}
           carrilSalidaId={carrilSalidaId}
           carrilesEntrada={carrilesEntrada}
@@ -113,6 +116,7 @@ export function PanelOperador({
           onOpenManual={abrirModalManual}
           onOpenPago={(codigoRef, placaRef) => abrirModalPago(codigoRef, placaRef)}
           onOpenSalida={abrirModalSalida}
+          onRefreshOcupacion={refrescarOcupacion}
           onSelectCarrilEntrada={setCarrilEntradaId}
           onSelectCarrilSalida={setCarrilSalidaId}
           panel={panel}
