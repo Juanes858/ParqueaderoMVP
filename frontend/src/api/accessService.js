@@ -16,6 +16,10 @@ export function registerExit(payload) {
   return apiClient.post("/api/v1/accesos/salida", payload);
 }
 
+export function registerExitByImage(formData, options) {
+  return apiClient.post("/api/v1/accesos/salida/imagen", formData, options);
+}
+
 export function listActiveVehicles(options) {
   return apiClient.get("/api/v1/accesos/vehiculos-activos", options);
 }

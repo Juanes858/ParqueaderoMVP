@@ -61,6 +61,7 @@ export function PanelOperador({
     confirmarPlacaManual,
     manejarSubidaImagen,
     validarSalida,
+    registrarSalidaPorImagen,
     copiarCodigo,
   } = useOperatorController({ estadoInicial });
 
@@ -181,6 +182,7 @@ export function PanelOperador({
         isOpen={activeModal === "salida"}
         onClose={cerrarModal}
         onSelectCarrilSalida={setCarrilSalidaId}
+        onSelectImagenSalida={registrarSalidaPorImagen}
         onSubmitSalida={validarSalida}
       />
 

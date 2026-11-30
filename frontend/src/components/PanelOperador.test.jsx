@@ -11,6 +11,7 @@ import {
   listActiveVehicles,
   registerEntryByImage,
   registerExit,
+  registerExitByImage,
   registerSimulatedEntry,
 } from "../api/accessService.js";
 import { ApiError } from "../api/client.js";
@@ -25,6 +26,7 @@ vi.mock("../api/accessService.js", () => ({
   registerEntryByImage: vi.fn(),
   registerSimulatedEntry: vi.fn(),
   registerExit: vi.fn(),
+  registerExitByImage: vi.fn(),
   listActiveVehicles: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../api/carrilService.js", () => ({
@@ -264,7 +266,9 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
     "PAY-4411",
   );
 
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
   fireEvent.click(screen.getByRole("button", { name: /Vehículos activos/i }));
   expect(await screen.findByText("PAY-4411")).toBeInTheDocument();
 });
@@ -403,9 +407,13 @@ it("muestra la instrucción del carril de salida si la imagen detecta un vehícu
     target: { files: [image] },
   });
   expect(
-    await screen.findByTestId("codigo-referencia-generado"),
+    await screen.findByTestId("codigo-referencia-actual"),
   ).toHaveTextContent("PAY-7001");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: { files: [image] },
   });
@@ -546,11 +554,13 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
   });
   fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
-  expect(await screen.findByTestId("codigo-referencia-generado")).toHaveTextContent(
+  expect(await screen.findByTestId("codigo-referencia-actual")).toHaveTextContent(
     "REF-A7K9M2P4",
   );
-  expect(screen.getByRole("button", { name: /Copiar código/i })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
+  expect(screen.getByRole("button", { name: /Copiar/i })).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
 
   fireEvent.keyDown(window, { key: "2", altKey: true });
   fireEvent.change(screen.getByTestId("input-codigo-referencia"), {
@@ -918,4 +928,186 @@ it("muestra mensajes claros ante PLACA_YA_DENTRO y PLACA_NO_ESTA_DENTRO", async 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "La placa OUT123 no registra ingreso activo dentro de la sede.",
   );
+});
+
+it("cierra el modal de ingreso tras ingreso exitoso manual o por imagen ENTRADA y lo mantiene abierto si es SALIDA", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-close-1",
+    placa: "MAN123",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-man",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-MAN123",
+  });
+  registerEntryByImage.mockResolvedValueOnce({
+    placa: "SAL123",
+    tipo_vehiculo: "CARRO",
+    confianza_lpr: 0.95,
+    valor: "12000.00",
+    cobro_id: "cobro-sal",
+    codigo_referencia: "REF-SAL123",
+    tipo_movimiento: "SALIDA",
+    barrera_abre: false,
+    motivo: "F-05: Salida rechazada.",
+    ocurrido_en: "2026-03-10T11:00:00Z",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "MAN123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Registrar ingreso" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["jpeg"], "SAL123_0.95.jpg", { type: "image/jpeg" })],
+    },
+  });
+
+  await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
+  expect(
+    screen.getByRole("dialog", { name: "Registrar ingreso" }),
+  ).toBeInTheDocument();
+});
+
+it("cierra el modal de salida por imagen cuando la barrera abre", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "PAG123",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T14:00:00Z",
+    cobro_id: "charge-pag",
+    valor: "12000.00",
+    codigo_referencia: "PAY-1111",
+    confianza_lpr: 0.96,
+    foto_url: "uploads/pag123.jpg",
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+      "lane-out-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  const image = new File(["jpeg"], "PAG123_0.96.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  await waitFor(() => expect(registerExitByImage).toHaveBeenCalledTimes(1));
+  const formData = registerExitByImage.mock.calls[0][0];
+  expect(formData.get("imagen")).toBe(image);
+  expect(formData.get("carril_id")).toBe("lane-out-12345678");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Validar salida" })).not.toBeInTheDocument(),
+  );
+  expect(screen.getByTestId("placa-leida")).toHaveTextContent("PAG123");
+  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Barrera abierta");
+});
+
+it("mantiene abierto el modal de salida mostrando el valor a pagar cuando la barrera no abre", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "PEN123",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: false,
+    motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
+    registrado_en: "2026-03-10T14:00:00Z",
+    cobro_id: "charge-pen",
+    valor: "12000.00",
+    codigo_referencia: "PAY-2222",
+    confianza_lpr: 0.94,
+    foto_url: null,
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+      "lane-out-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  const image = new File(["jpeg"], "PEN123_0.94.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  expect(await screen.findByTestId("salida-valor-pagar")).toHaveTextContent(
+    /Valor a pagar:.*12\.000/i,
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Validar salida" }),
+  ).toBeInTheDocument();
 });
