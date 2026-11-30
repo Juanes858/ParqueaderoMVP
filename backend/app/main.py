@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.modules.accesos.api.v1.carriles import router as carriles_router
@@ -74,6 +75,15 @@ app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
     openapi_tags=OPENAPI_TAGS,
+)
+
+# Middleware CORS antes de los routers; autenticación por Bearer JWT (sin cookies)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 # Rutas v1 documentadas en Swagger en orden de operación a administración
