@@ -314,6 +314,31 @@ def actualizar_tarifa(
     return tarifa
 
 
+def dia_operativo_de_sede(
+    sede: Sede,
+    clock: Clock | None = None,
+) -> date:
+    """Devuelve el día operativo vigente para la sede usando su horario y zona."""
+    reloj = clock or SystemClock()
+    configuracion = replace(
+        build_operating_day_configuration(),
+        operating_day_start=sede.inicio_dia_operativo,
+        timezone=sede.zona_horaria,
+    )
+    return OperatingDayService(reloj, configuracion).dia_operativo(reloj.now())
+
+
+def estado_vigencia_tarifa(tarifa: Tarifa, dia_operativo: date) -> str:
+    """Clasifica si la tarifa está VIGENTE, PROGRAMADA, VENCIDO o INACTIVA."""
+    if not tarifa.activa:
+        return "INACTIVA"
+    if tarifa.vigente_hasta is not None and tarifa.vigente_hasta < dia_operativo:
+        return "VENCIDO"
+    if tarifa.vigente_desde > dia_operativo:
+        return "PROGRAMADA"
+    return "VIGENTE"
+
+
 def _es_tarifa_vigente_hoy(
     db: Session,
     tarifa: Tarifa,
@@ -322,14 +347,7 @@ def _es_tarifa_vigente_hoy(
     sede = db.get(Sede, tarifa.sede_id)
     if sede is None:
         return False
-    configuracion = replace(
-        build_operating_day_configuration(),
-        operating_day_start=sede.inicio_dia_operativo,
-        timezone=sede.zona_horaria,
-    )
-    hoy_operativo = OperatingDayService(clock, configuracion).dia_operativo(
-        clock.now()
-    )
+    hoy_operativo = dia_operativo_de_sede(sede, clock)
     vigente_hoy = SqlAlchemyTarifaRepository(db).obtener_tarifa_activa(
         sede_id=tarifa.sede_id,
         tipo_vehiculo=tarifa.tipo_vehiculo,
@@ -387,6 +405,8 @@ def listar_tarifas(
     tipo_vehiculo: str | None = None,
     franja: str | None = None,
     activa: bool | None = None,
+    solo_vigentes: bool = False,
+    clock: Clock | None = None,
 ) -> list[Tarifa]:
     query = db.query(Tarifa)
     if sede_id is not None:
@@ -398,10 +418,27 @@ def listar_tarifas(
     if activa is not None:
         query = query.filter(Tarifa.activa.is_(activa))
 
-    return query.order_by(
+    tarifas = query.order_by(
         Tarifa.sede_id,
         Tarifa.tipo_vehiculo,
         Tarifa.franja,
         Tarifa.vigente_desde.desc(),
         Tarifa.id,
     ).all()
+    if not solo_vigentes:
+        return tarifas
+
+    reloj = clock or SystemClock()
+    dias_por_sede: dict[UUID, date] = {}
+    vigentes: list[Tarifa] = []
+    for tarifa in tarifas:
+        dia_op = dias_por_sede.get(tarifa.sede_id)
+        if dia_op is None:
+            sede = db.get(Sede, tarifa.sede_id)
+            if sede is None:
+                continue
+            dia_op = dia_operativo_de_sede(sede, reloj)
+            dias_por_sede[tarifa.sede_id] = dia_op
+        if estado_vigencia_tarifa(tarifa, dia_op) == "VIGENTE":
+            vigentes.append(tarifa)
+    return vigentes
