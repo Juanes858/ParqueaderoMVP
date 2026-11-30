@@ -15,17 +15,14 @@ import Drawer from "../components/ui/Drawer.jsx";
 import Modal from "../components/ui/Modal.jsx";
 import { useToast } from "../hooks/useToast.js";
 import { formatearCOP } from "../utils/formatters.js";
-
-function localDate() {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  return now.toISOString().slice(0, 10);
-}
+import {
+  getOperatingDayDate,
+  getTariffValidityStatus,
+  shiftIsoDate,
+} from "../utils/tariffValidity.js";
 
 function dayAfter(value) {
-  const result = new Date(`${value}T00:00:00.000Z`);
-  result.setUTCDate(result.getUTCDate() + 1);
-  return result.toISOString().slice(0, 10);
+  return shiftIsoDate(value, 1);
 }
 
 function emptyForm(sedeId = "") {
@@ -37,7 +34,7 @@ function emptyForm(sedeId = "") {
     valor: "12000",
     tiempo_gracia_min: "0",
     activa: true,
-    vigente_desde: localDate(),
+    vigente_desde: getOperatingDayDate(),
     vigente_hasta: "",
   };
 }
@@ -144,7 +141,8 @@ export default function TariffsPage() {
 
   function startNewVersion(tarifa) {
     const earliestStart = dayAfter(tarifa.vigente_desde);
-    const startDate = earliestStart > localDate() ? earliestStart : localDate();
+    const operatingDay = getOperatingDayDate();
+    const startDate = earliestStart > operatingDay ? earliestStart : operatingDay;
     setDrawerMode("version");
     setEditingTariff(null);
     setForm({
@@ -428,12 +426,24 @@ export default function TariffsPage() {
     {
       key: "vigente_hasta",
       label: "Vigencia",
-      render: (tarifa) =>
-        tarifa.vigente_hasta ? (
-          <span className="tabular-nums">{tarifa.vigente_hasta}</span>
-        ) : (
-          <EstadoBadge estado="VIGENTE" />
-        ),
+      render: (tarifa) => {
+        const operatingDay = getOperatingDayDate();
+        const estadoVigencia = getTariffValidityStatus(tarifa, operatingDay);
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem" }}>
+            <EstadoBadge
+              estado={estadoVigencia}
+              testId={`tarifa-vigencia-${tarifa.id}`}
+            />
+            {estadoVigencia === "PROGRAMADA" && (
+              <span className="tabular-nums">Desde {tarifa.vigente_desde}</span>
+            )}
+            {tarifa.vigente_hasta && (
+              <span className="tabular-nums">Hasta {tarifa.vigente_hasta}</span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "activa",
