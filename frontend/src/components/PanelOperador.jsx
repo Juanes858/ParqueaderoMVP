@@ -39,6 +39,8 @@ export function PanelOperador({
     filtroEstadoActivos,
     setFiltroEstadoActivos,
     panel,
+    ultimaOperacionEntrada,
+    ultimaOperacionSalida,
     ultimoTicket,
     cargando,
     cargandoDatos,
@@ -121,6 +123,8 @@ export function PanelOperador({
           onSelectCarrilSalida={setCarrilSalidaId}
           panel={panel}
           sinTarifasActivas={sinTarifasActivas}
+          ultimaOperacionEntrada={ultimaOperacionEntrada}
+          ultimaOperacionSalida={ultimaOperacionSalida}
           ultimoTicket={ultimoTicket}
         />
       )}

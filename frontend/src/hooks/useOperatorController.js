@@ -87,6 +87,8 @@ export function useOperatorController({
   );
   const [prefillPago, setPrefillPago] = useState({ codigo: "", placa: "" });
   const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+  const [ultimaOperacionEntrada, setUltimaOperacionEntrada] = useState(null);
+  const [ultimaOperacionSalida, setUltimaOperacionSalida] = useState(null);
 
   const refrescarOcupacion = useCallback(() => {
     setActualizacionOcupacion((actual) => actual + 1);
@@ -256,6 +258,18 @@ export function useOperatorController({
         error: null,
       });
 
+      setUltimaOperacionEntrada({
+        placa: data.placa,
+        tipoVehiculo: ticket.tipoVehiculo,
+        resumen: data.pase_vigente
+          ? "Pase vigente · Barrera abierta"
+          : data.codigo_referencia
+            ? `Ingreso registrado · ${data.codigo_referencia}`
+            : "Ingreso registrado (tarifa $0)",
+        hora: data.ocurrido_en,
+        ok: true,
+      });
+
       const detalleCobro = data.pase_vigente
         ? `Entrada registrada para ${data.placa} con pase vigente del día (ya pagado previamente).`
         : data.cobro_id
@@ -277,7 +291,7 @@ export function useOperatorController({
   const aplicarErrorOperacion = useCallback(
     (
       requestError,
-      { fallbackMessage, placaDetectada = "", mensajeOverride } = {},
+      { fallbackMessage, placaDetectada = "", mensajeOverride, carril } = {},
     ) => {
       const codigo =
         requestError?.codigo ?? requestError?.detail?.codigo ?? null;
@@ -287,6 +301,24 @@ export function useOperatorController({
         requestError?.detail?.mensaje ??
         requestError?.message ??
         fallbackMessage;
+
+      if (carril === "ENTRADA") {
+        setUltimaOperacionEntrada({
+          placa: placaDetectada,
+          tipoVehiculo: "",
+          resumen: msg,
+          hora: null,
+          ok: false,
+        });
+      } else if (carril === "SALIDA") {
+        setUltimaOperacionSalida({
+          placa: placaDetectada,
+          tipoVehiculo: "",
+          resumen: msg,
+          hora: null,
+          ok: false,
+        });
+      }
 
       if (codigo === "CUPO_LLENO" || codigo === "SIN_CUPOS_CONFIGURADOS") {
         setPanel((actual) => ({
@@ -419,6 +451,7 @@ export function useOperatorController({
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible registrar el ingreso del vehículo.",
           placaDetectada: placaObjetivo,
+          carril: "ENTRADA",
         });
         return false;
       } finally {
@@ -496,6 +529,15 @@ export function useOperatorController({
             ultimoMovimiento: "SALIDA",
             error: abre ? null : data.motivo,
           });
+          setUltimaOperacionSalida({
+            placa: data.placa,
+            tipoVehiculo: describirTipoVehiculoApi(data.tipo_vehiculo),
+            resumen: abre
+              ? "Salida autorizada · Barrera abierta"
+              : "Salida retenida · Cobro pendiente",
+            hora: data.ocurrido_en,
+            ok: abre,
+          });
           if (abre) {
             const msg = `Salida detectada y autorizada para ${data.placa}.`;
             setMensajeExito(msg);
@@ -532,6 +574,7 @@ export function useOperatorController({
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible procesar la imagen del vehículo.",
           placaDetectada,
+          carril: "ENTRADA",
           mensajeOverride:
             codigo === "PLACA_YA_DENTRO"
               ? "El vehículo ya está dentro; regístralo en el carril de salida"
@@ -606,6 +649,17 @@ export function useOperatorController({
         ultimoMovimiento: "SALIDA",
         error: abre ? null : data.motivo,
       }));
+      setUltimaOperacionSalida({
+        placa: data.placa || limpia,
+        tipoVehiculo: data.tipo_vehiculo
+          ? describirTipoVehiculoApi(data.tipo_vehiculo)
+          : "",
+        resumen: abre
+          ? "Salida autorizada · Barrera abierta"
+          : "Salida retenida · Cobro pendiente",
+        hora: data.registrado_en,
+        ok: abre,
+      });
       if (abre) {
         setMensajeExito(data.motivo || `Salida autorizada para ${limpia}.`);
         showToast({
@@ -657,6 +711,7 @@ export function useOperatorController({
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible validar la salida del vehículo.",
           placaDetectada: limpia,
+          carril: "SALIDA",
         });
         return null;
       } finally {
@@ -714,6 +769,7 @@ export function useOperatorController({
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible procesar la imagen de salida.",
           placaDetectada,
+          carril: "SALIDA",
         });
         return null;
       } finally {
@@ -863,6 +919,8 @@ export function useOperatorController({
     filtroEstadoActivos,
     setFiltroEstadoActivos,
     panel,
+    ultimaOperacionEntrada,
+    ultimaOperacionSalida,
     ultimoTicket,
     cargando,
     cargandoDatos,
