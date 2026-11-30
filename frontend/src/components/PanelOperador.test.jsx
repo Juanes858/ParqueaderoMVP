@@ -1113,7 +1113,31 @@ it("mantiene abierto el modal de salida mostrando el valor a pagar cuando la bar
   ).toBeInTheDocument();
 });
 
+function buildOccupancyResponse({ carroOcupados = 12, carroLibres = 8 } = {}) {
+  return {
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: 20,
+      ocupados: carroOcupados,
+      libres: carroLibres,
+      estado: "DISPONIBLE",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: 10,
+      ocupados: 4,
+      libres: 6,
+      estado: "DISPONIBLE",
+    },
+  };
+}
+
 it("actualiza la ocupación de la sede tras un ingreso manual exitoso", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 13, carroLibres: 7 }));
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -1149,6 +1173,9 @@ it("actualiza la ocupación de la sede tras un ingreso manual exitoso", async ()
 
   renderConSesion();
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
 
   fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Placa"), {
@@ -1158,9 +1185,18 @@ it("actualiza la ocupación de la sede tras un ingreso manual exitoso", async ()
 
   await waitFor(() => expect(registerSimulatedEntry).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "7 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("13 ocupados · 7 disponibles")).toBeInTheDocument();
 });
 
 it("actualiza la ocupación de la sede tras un ingreso por imagen exitoso", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 13, carroLibres: 7 }));
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -1192,6 +1228,9 @@ it("actualiza la ocupación de la sede tras un ingreso por imagen exitoso", asyn
 
   renderConSesion();
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
 
   fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
@@ -1202,9 +1241,18 @@ it("actualiza la ocupación de la sede tras un ingreso por imagen exitoso", asyn
 
   await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "7 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("13 ocupados · 7 disponibles")).toBeInTheDocument();
 });
 
 it("actualiza la ocupación de la sede tras una salida manual exitosa", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 11, carroLibres: 9 }));
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -1234,6 +1282,9 @@ it("actualiza la ocupación de la sede tras una salida manual exitosa", async ()
 
   renderConSesion();
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
 
   fireEvent.click(screen.getByTestId("btn-abrir-salida"));
   fireEvent.change(screen.getByLabelText("Placa de salida"), {
@@ -1243,4 +1294,10 @@ it("actualiza la ocupación de la sede tras una salida manual exitosa", async ()
 
   await waitFor(() => expect(registerExit).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "9 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("11 ocupados · 9 disponibles")).toBeInTheDocument();
 });
