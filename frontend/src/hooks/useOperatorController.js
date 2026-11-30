@@ -269,10 +269,14 @@ export function useOperatorController({
   );
 
   const aplicarErrorOperacion = useCallback(
-    (requestError, { fallbackMessage, placaDetectada = "" } = {}) => {
+    (
+      requestError,
+      { fallbackMessage, placaDetectada = "", mensajeOverride } = {},
+    ) => {
       const codigo =
         requestError?.codigo ?? requestError?.detail?.codigo ?? null;
       const msg =
+        mensajeOverride ??
         requestError?.mensaje ??
         requestError?.detail?.mensaje ??
         requestError?.message ??
@@ -511,9 +515,15 @@ export function useOperatorController({
         const placaDetectada =
           normalizarPlaca(overrides.placaSimulada ?? placa) ||
           extraerPlacaDesdeNombreArchivo(archivo.name);
+        const codigo =
+          requestError?.codigo ?? requestError?.detail?.codigo ?? null;
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible procesar la imagen del vehículo.",
           placaDetectada,
+          mensajeOverride:
+            codigo === "PLACA_YA_DENTRO"
+              ? "El vehículo ya está dentro; regístralo en el carril de salida"
+              : undefined,
         });
       } finally {
         setCargando(false);

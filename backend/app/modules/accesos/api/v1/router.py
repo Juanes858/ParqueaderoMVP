@@ -532,48 +532,8 @@ async def registrar_entrada_por_imagen(
     )
 
     if vehiculo_en_parqueadero(db, lectura.placa, carril_entrada.sede_id):
-        try:
-            carril_salida = _resolver_carril_salida(
-                db,
-                carril_entrada.sede_id,
-                carril_salida_id,
-            )
-            salida = ValidarSalidaVehiculoUseCase(
-                db,
-                clock,
-                operating_periods=configuracion.operating_periods,
-            ).ejecutar(
-                placa=lectura.placa,
-                carril_id=carril_salida.id,
-                foto_url=foto_url,
-                confianza_lpr=lectura.confianza,
-            )
-        except Exception:
-            eliminar_imagen(foto_url)
-            raise
-
-        if not salida["barrera_abre"]:
-            eliminar_imagen(foto_url)
-            foto_url_respuesta = None
-        else:
-            foto_url_respuesta = foto_url
-
-        response.status_code = status.HTTP_200_OK
-        return EntradaImagenResponse(
-            placa=salida["placa"],
-            carril_id=salida["carril_id"],
-            ocurrido_en=salida["registrado_en"],
-            cobro_creado=False,
-            cobro_id=salida["cobro_id"],
-            valor=salida["valor"],
-            confianza_lpr=lectura.confianza,
-            foto_url=foto_url_respuesta,
-            codigo_referencia=salida["codigo_referencia"],
-            tipo_vehiculo=salida.get("tipo_vehiculo"),
-            tipo_movimiento="SALIDA",
-            barrera_abre=salida["barrera_abre"],
-            motivo=salida["motivo"],
-        )
+        eliminar_imagen(foto_url)
+        raise _http_error_ingreso(PlacaYaDentroError(lectura.placa))
 
     try:
         resultado = RegistrarEntradaUseCase(

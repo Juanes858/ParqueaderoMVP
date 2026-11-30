@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from datetime import date, time
 from decimal import Decimal
 from io import BytesIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,8 +10,13 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
-from app.modules.accesos.infrastructure.models import Carril, Sede
+from app.modules.accesos.infrastructure.models import (
+    Carril,
+    EventoAcceso,
+    Sede,
+)
 from app.modules.auth.infrastructure.seed import seed_users
+from app.modules.cobros.infrastructure.models import Cobro
 from app.modules.tarifas.infrastructure.models import Tarifa
 
 
@@ -122,6 +127,65 @@ def test_image_entry_registers_plate_with_photo_url(
     assert body["foto_url"].endswith(".jpg")
 
 
+def test_image_entry_rejects_vehicle_already_inside_on_entry_lane(
+    image_entry_client,
+    db_session,
+) -> None:
+    client, carril_id, headers = image_entry_client
+    carril_entrada = db_session.get(Carril, UUID(carril_id))
+    assert carril_entrada is not None
+    carril_salida = (
+        db_session.query(Carril)
+        .filter(
+            Carril.sede_id == carril_entrada.sede_id,
+            Carril.sentido == "SALIDA",
+        )
+        .one()
+    )
+    first = client.post(
+        "/accesos/entrada/imagen",
+        headers=headers,
+        data={"carril_id": carril_id},
+        files={"imagen": ("ABC123_0.92.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert first.status_code == 201, first.text
+    cobro_id = UUID(first.json()["cobro_id"])
+    cobro_before = db_session.get(Cobro, cobro_id)
+    assert cobro_before is not None
+    cobro_snapshot = (
+        cobro_before.valor,
+        cobro_before.estado,
+        cobro_before.dia_operativo,
+        cobro_before.tarifa_id,
+    )
+    eventos_antes = db_session.query(EventoAcceso).count()
+
+    second = client.post(
+        "/accesos/entrada/imagen",
+        headers=headers,
+        data={"carril_id": carril_id},
+        files={"imagen": ("ABC123_0.92.jpg", _jpeg(), "image/jpeg")},
+    )
+
+    assert second.status_code == 409, second.text
+    assert second.json()["detail"]["codigo"] == "PLACA_YA_DENTRO"
+    assert (
+        db_session.query(EventoAcceso)
+        .filter(EventoAcceso.carril_id == carril_salida.id)
+        .count()
+        == 0
+    )
+    assert db_session.query(EventoAcceso).count() == eventos_antes
+    cobro_after = db_session.get(Cobro, cobro_id)
+    assert cobro_after is not None
+    assert (
+        cobro_after.valor,
+        cobro_after.estado,
+        cobro_after.dia_operativo,
+        cobro_after.tarifa_id,
+    ) == cobro_snapshot
+
+
 def test_image_entry_low_confidence_requires_manual(
     image_entry_client,
 ) -> None:
@@ -199,8 +263,9 @@ def test_image_entry_rejects_oversized_image(
     assert response.status_code == 413
 
 
-def test_image_entry_detects_exit_when_unpaid_car_image_uploaded_again(
+def test_unpaid_car_exit_endpoint_rejects_pending_charge(
     image_entry_client,
+    db_session,
 ) -> None:
     client, carril_id, headers = image_entry_client
     first = client.post(
@@ -213,23 +278,31 @@ def test_image_entry_detects_exit_when_unpaid_car_image_uploaded_again(
     assert first.json()["tipo_movimiento"] == "ENTRADA"
     assert first.json()["cobro_creado"] is True
 
-    second = client.post(
-        "/accesos/entrada/imagen",
-        headers=headers,
-        data={"carril_id": carril_id},
-        files={"imagen": ("ABC123_0.92.jpg", _jpeg(), "image/jpeg")},
+    carril_entrada = db_session.get(Carril, UUID(carril_id))
+    assert carril_entrada is not None
+    carril_salida = (
+        db_session.query(Carril)
+        .filter(
+            Carril.sede_id == carril_entrada.sede_id,
+            Carril.sentido == "SALIDA",
+        )
+        .one()
     )
-    assert second.status_code == 200, second.text
-    body = second.json()
-    assert body["placa"] == "ABC123"
-    assert body["tipo_movimiento"] == "SALIDA"
+    exit_response = client.post(
+        "/accesos/salida",
+        headers=headers,
+        json={"placa": "ABC123", "carril_id": str(carril_salida.id)},
+    )
+    assert exit_response.status_code == 200, exit_response.text
+    body = exit_response.json()
     assert body["barrera_abre"] is False
     assert body["cobro_id"] == first.json()["cobro_id"]
     assert "deuda pendiente" in body["motivo"]
 
 
-def test_image_entry_detects_exit_and_allows_reentry_when_no_debt(
+def test_image_entry_rejects_inside_vehicle_and_exit_endpoint_allows_reentry(
     image_entry_client,
+    db_session,
 ) -> None:
     client, carril_id, headers = image_entry_client
     first = client.post(
@@ -241,16 +314,33 @@ def test_image_entry_detects_exit_and_allows_reentry_when_no_debt(
     assert first.status_code == 201, first.text
     assert first.json()["tipo_movimiento"] == "ENTRADA"
 
+    carril_entrada = db_session.get(Carril, UUID(carril_id))
+    assert carril_entrada is not None
+    carril_salida = (
+        db_session.query(Carril)
+        .filter(
+            Carril.sede_id == carril_entrada.sede_id,
+            Carril.sentido == "SALIDA",
+        )
+        .one()
+    )
     second = client.post(
         "/accesos/entrada/imagen",
         headers=headers,
         data={"carril_id": carril_id},
         files={"imagen": ("ABC12D_0.92.jpg", _jpeg(), "image/jpeg")},
     )
-    assert second.status_code == 200, second.text
-    assert second.json()["tipo_movimiento"] == "SALIDA"
-    assert second.json()["barrera_abre"] is True
-    assert second.json()["foto_url"].endswith(".jpg")
+    assert second.status_code == 409, second.text
+    assert second.json()["detail"]["codigo"] == "PLACA_YA_DENTRO"
+
+    exit_response = client.post(
+        "/accesos/salida",
+        headers=headers,
+        json={"placa": "ABC12D", "carril_id": str(carril_salida.id)},
+    )
+    assert exit_response.status_code == 200, exit_response.text
+    assert exit_response.json()["barrera_abre"] is True
+    assert exit_response.json()["carril_id"] == str(carril_salida.id)
 
     third = client.post(
         "/accesos/entrada/imagen",
@@ -266,7 +356,7 @@ def test_image_entry_detects_exit_and_allows_reentry_when_no_debt(
     assert any(item["placa"] == "ABC12D" for item in activos.json())
 
 
-def test_active_vehicles_and_image_exit_ignore_prior_orphan_exits(
+def test_active_vehicles_and_image_entry_rejects_after_prior_orphan_exit(
     image_entry_client,
     db_session,
 ) -> None:
@@ -315,11 +405,22 @@ def test_active_vehicles_and_image_exit_ignore_prior_orphan_exits(
     assert encontrado is not None
     assert encontrado["codigo_referencia"] == code
 
-    exit_resp = client.post(
+    exit_event_count = (
+        db_session.query(EventoAcceso)
+        .filter(EventoAcceso.carril_id == carril_salida.id)
+        .count()
+    )
+    duplicate_entry = client.post(
         "/accesos/entrada/imagen",
         headers=headers,
         data={"carril_id": carril_id},
         files={"imagen": ("ORP123_0.92.jpg", _jpeg(), "image/jpeg")},
     )
-    assert exit_resp.status_code == 200, exit_resp.text
-    assert exit_resp.json()["tipo_movimiento"] == "SALIDA"
+    assert duplicate_entry.status_code == 409, duplicate_entry.text
+    assert duplicate_entry.json()["detail"]["codigo"] == "PLACA_YA_DENTRO"
+    assert (
+        db_session.query(EventoAcceso)
+        .filter(EventoAcceso.carril_id == carril_salida.id)
+        .count()
+        == exit_event_count
+    )

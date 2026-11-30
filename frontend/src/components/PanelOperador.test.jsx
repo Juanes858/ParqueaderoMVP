@@ -333,7 +333,7 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
 });
 
-it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada", async () => {
+it("muestra la instrucción del carril de salida si la imagen detecta un vehículo ya dentro", async () => {
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -361,17 +361,14 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
       tipo_movimiento: "ENTRADA",
       barrera_abre: true,
     })
-    .mockResolvedValueOnce({
-      placa: "ABC123",
-      confianza_lpr: 0.92,
-      cobro_creado: false,
-      valor: "12000.00",
-      cobro_id: "charge-1",
-      codigo_referencia: "PAY-7001",
-      tipo_movimiento: "SALIDA",
-      barrera_abre: false,
-      motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
-    });
+    .mockRejectedValueOnce(
+      new ApiError("La placa ABC123 ya se encuentra dentro de la sede.", {
+        status: 409,
+        code: "HTTP_409",
+        codigo: "PLACA_YA_DENTRO",
+        mensaje: "La placa ABC123 ya se encuentra dentro de la sede.",
+      }),
+    );
 
   renderConSesion();
   await waitFor(() =>
@@ -393,13 +390,9 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
     target: { files: [image] },
   });
 
-  expect(await screen.findByTestId("toast-warning")).toHaveTextContent(
-    /Pago requerido antes de salir/i,
+  expect(await screen.findByTestId("toast-error")).toHaveTextContent(
+    "El vehículo ya está dentro; regístralo en el carril de salida",
   );
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
-  expect(screen.getByText(/✕ BARRERA CERRADA/i)).toBeInTheDocument();
-  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Cobro pendiente");
-  expect(screen.getByRole("button", { name: /^Validar código$/i })).toBeInTheDocument();
 });
 
 it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 ocultos", async () => {
