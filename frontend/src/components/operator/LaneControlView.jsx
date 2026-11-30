@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+
+import { getSiteOccupancy } from "../../api/capacityService.js";
 import {
   formatearCOP,
   formatearFechaHora,
@@ -23,6 +26,46 @@ export default function LaneControlView({
   onOpenManual,
   onCopyCode,
 }) {
+  const [ocupacion, setOcupacion] = useState(null);
+  const [ocupacionCargando, setOcupacionCargando] = useState(false);
+  const [ocupacionError, setOcupacionError] = useState("");
+  const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+  const sedeId = carrilesEntrada.find((carril) => carril.id === carrilEntradaId)
+    ?.sede_id;
+
+  useEffect(() => {
+    let active = true;
+    if (!sedeId) {
+      setOcupacion(null);
+      setOcupacionError("");
+      setOcupacionCargando(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setOcupacion(null);
+    setOcupacionCargando(true);
+    setOcupacionError("");
+    getSiteOccupancy(sedeId)
+      .then((data) => {
+        if (active) setOcupacion(data);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setOcupacionError(
+          error?.message || "No fue posible consultar los cupos disponibles.",
+        );
+      })
+      .finally(() => {
+        if (active) setOcupacionCargando(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sedeId, actualizacionOcupacion]);
+
   return (
     <div className="operator-hero-grid">
       <section className="card">
@@ -35,6 +78,76 @@ export default function LaneControlView({
             </p>
           </div>
         </div>
+
+        <section aria-labelledby="ocupacion-title" className="surface-card">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Disponibilidad de la sede</p>
+              <h3 id="ocupacion-title">Cupos por tipo de vehículo</h3>
+            </div>
+            <button
+              className="button button-secondary button-small"
+              disabled={!sedeId || ocupacionCargando}
+              onClick={() =>
+                setActualizacionOcupacion((actual) => actual + 1)
+              }
+              type="button"
+            >
+              {ocupacionCargando ? "Actualizando..." : "Actualizar"}
+            </button>
+          </div>
+
+          {ocupacionError && (
+            <p className="muted" role="status">
+              {ocupacionError}
+            </p>
+          )}
+          {!sedeId && (
+            <p className="muted">Selecciona un carril de entrada para consultar los cupos.</p>
+          )}
+          {ocupacion && (
+            <>
+              {["carro", "moto"].some(
+                (tipo) => ocupacion[tipo].estado === "LLENO",
+              ) && (
+                <Alert variant="warning">
+                  {["carro", "moto"]
+                    .filter((tipo) => ocupacion[tipo].estado === "LLENO")
+                    .map((tipo) => ocupacion[tipo].tipo_vehiculo)
+                    .join(" y ")}{" "}
+                  sin cupos disponibles en {ocupacion.sede_nombre}.
+                </Alert>
+              )}
+              <div className="metric-grid">
+                {["carro", "moto"].map((tipo) => {
+                  const resumen = ocupacion[tipo];
+                  return (
+                    <div className="metric-tile" key={resumen.tipo_vehiculo}>
+                      <div className="section-heading">
+                        <p className="metric-tile-label">
+                          {resumen.tipo_vehiculo === "CARRO" ? "Carros" : "Motos"}
+                        </p>
+                        <EstadoBadge
+                          estado={resumen.estado}
+                          testId={`ocupacion-${tipo}-estado`}
+                        />
+                      </div>
+                      <p
+                        className="metric-tile-value tabular-nums"
+                        data-testid={`ocupacion-${tipo}-libres`}
+                      >
+                        {resumen.libres} / {resumen.capacidad} libres
+                      </p>
+                      <p className="muted">
+                        {resumen.ocupados} ocupados · {resumen.libres} disponibles
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
 
         {sinTarifasActivas && (
           <Alert variant="warning">
