@@ -46,6 +46,7 @@ from app.modules.accesos.domain.exceptions import (
     SinCuposConfiguradosError,
 )
 from app.modules.accesos.domain.factory import crear_lector_placa
+from app.modules.accesos.domain.lectores import LecturaPlaca
 from app.modules.accesos.domain.placa import (
     PLACA_COLOMBIANA_PATTERN,
     ClasificadorPlaca,
@@ -209,6 +210,12 @@ class SalidaResponse(BaseModel):
     cobro_id: UUID | None = None
     valor: Decimal | None = None
     codigo_referencia: str | None = None
+
+
+class SalidaImagenResponse(SalidaResponse):
+    confianza_lpr: float
+    foto_url: str | None = None
+    tipo_movimiento: str = "SALIDA"
 
 
 class CarrilResponse(BaseModel):
@@ -419,6 +426,55 @@ _SALIDA_ERROR_RESPONSES = {
     status.HTTP_409_CONFLICT: {"model": ErrorResponse},
 }
 
+_SALIDA_IMAGEN_ERROR_RESPONSES = {
+    **_SALIDA_ERROR_RESPONSES,
+    status.HTTP_413_CONTENT_TOO_LARGE: {"model": ErrorResponse},
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse},
+}
+
+
+async def _leer_imagen_lpr(
+    *,
+    imagen: UploadFile,
+    placa_simulada: str | None,
+    confianza_simulada: float | None,
+    confidence_threshold: float,
+) -> tuple[bytes, str, LecturaPlaca]:
+    contenido = await imagen.read(settings.lpr_image_max_bytes + 1)
+    if len(contenido) > settings.lpr_image_max_bytes:
+        raise _error_http(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "IMAGEN_DEMASIADO_GRANDE",
+            f"La imagen supera el tamaño máximo permitido de "
+            f"{settings.lpr_image_max_bytes} bytes.",
+        )
+
+    try:
+        extension = validar_imagen(contenido, imagen.content_type)
+    except ValueError as error:
+        raise _error_http(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ARCHIVO_NO_ES_IMAGEN",
+            str(error),
+        ) from error
+
+    nombre_archivo = (imagen.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    lector = crear_lector_placa(
+        "IMAGEN",
+        nombre_archivo=nombre_archivo,
+        placa=placa_simulada,
+        confianza=confianza_simulada,
+    )
+    try:
+        lectura = lector.leer()
+    except (NombreImagenInvalidoError, PlacaInvalidaError) as error:
+        raise _http_error_ingreso(error) from error
+
+    if lectura.confianza < confidence_threshold and not lectura.lectura_manual:
+        raise _http_error_ingreso(ConfianzaLPRInsuficienteError())
+
+    return contenido, extension, lectura
+
 
 @router.post(
     "/entrada",
@@ -482,42 +538,13 @@ async def registrar_entrada_por_imagen(
     db: Session = Depends(get_db),
     clock: Clock = Depends(get_clock),
 ) -> EntradaImagenResponse:
-    contenido = await imagen.read(settings.lpr_image_max_bytes + 1)
-    if len(contenido) > settings.lpr_image_max_bytes:
-        raise _error_http(
-            status.HTTP_413_CONTENT_TOO_LARGE,
-            "IMAGEN_DEMASIADO_GRANDE",
-            f"La imagen supera el tamaño máximo permitido de "
-            f"{settings.lpr_image_max_bytes} bytes.",
-        )
-
-    try:
-        extension = validar_imagen(contenido, imagen.content_type)
-    except ValueError as error:
-        raise _error_http(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "ARCHIVO_NO_ES_IMAGEN",
-            str(error),
-        ) from error
-
-    nombre_archivo = (imagen.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-    lector = crear_lector_placa(
-        "IMAGEN",
-        nombre_archivo=nombre_archivo,
-        placa=placa_simulada,
-        confianza=confianza_simulada,
-    )
-    try:
-        lectura = lector.leer()
-    except (NombreImagenInvalidoError, PlacaInvalidaError) as error:
-        raise _http_error_ingreso(error) from error
-
     configuracion = obtener_configuracion_operativa(db)
-    if (
-        lectura.confianza < configuracion.lpr_confidence_threshold
-        and not lectura.lectura_manual
-    ):
-        raise _http_error_ingreso(ConfianzaLPRInsuficienteError())
+    contenido, extension, lectura = await _leer_imagen_lpr(
+        imagen=imagen,
+        placa_simulada=placa_simulada,
+        confianza_simulada=confianza_simulada,
+        confidence_threshold=configuracion.lpr_confidence_threshold,
+    )
 
     carril_entrada = db.get(Carril, carril_id)
     if carril_entrada is None:
@@ -668,3 +695,75 @@ def validar_salida(
         placa=payload.placa, carril_id=payload.carril_id, foto_url=payload.foto_url
     )
     return resultado
+
+
+@router.post(
+    "/salida/imagen",
+    response_model=SalidaImagenResponse,
+    status_code=status.HTTP_200_OK,
+    responses=_SALIDA_IMAGEN_ERROR_RESPONSES,
+    dependencies=[Depends(requiere_rol(Rol.OPERADOR))],
+)
+async def registrar_salida_por_imagen(
+    imagen: UploadFile = File(...),
+    carril_id: UUID = Form(...),
+    placa_simulada: str | None = Form(default=None),
+    confianza_simulada: float | None = Form(default=None, ge=0, le=1),
+    db: Session = Depends(get_db),
+    clock: Clock = Depends(get_clock),
+) -> SalidaImagenResponse:
+    configuracion = obtener_configuracion_operativa(db)
+    contenido, extension, lectura = await _leer_imagen_lpr(
+        imagen=imagen,
+        placa_simulada=placa_simulada,
+        confianza_simulada=confianza_simulada,
+        confidence_threshold=configuracion.lpr_confidence_threshold,
+    )
+
+    carril_salida = db.get(Carril, carril_id)
+    if carril_salida is None:
+        raise _error_http(
+            status.HTTP_404_NOT_FOUND,
+            "CARRIL_NO_ENCONTRADO",
+            "El carril especificado no existe.",
+        )
+    if carril_salida.sentido != "SALIDA":
+        raise _error_http(
+            status.HTTP_400_BAD_REQUEST,
+            "CARRIL_NO_ES_SALIDA",
+            "El carril seleccionado no corresponde a un punto de salida.",
+        )
+
+    foto_url = guardar_imagen(
+        contenido,
+        extension,
+        settings.lpr_image_storage_path,
+    )
+    caso_uso = ValidarSalidaVehiculoUseCase(
+        db,
+        clock,
+        operating_periods=configuracion.operating_periods,
+    )
+    try:
+        resultado = caso_uso.ejecutar(
+            placa=lectura.placa,
+            carril_id=carril_id,
+            foto_url=foto_url,
+            confianza_lpr=lectura.confianza,
+        )
+    except Exception:
+        eliminar_imagen(foto_url)
+        raise
+
+    if not resultado["barrera_abre"]:
+        eliminar_imagen(foto_url)
+        foto_url_respuesta: str | None = None
+    else:
+        foto_url_respuesta = foto_url
+
+    return SalidaImagenResponse(
+        **resultado,
+        confianza_lpr=lectura.confianza,
+        foto_url=foto_url_respuesta,
+        tipo_movimiento="SALIDA",
+    )
