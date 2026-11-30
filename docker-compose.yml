@@ -44,6 +44,7 @@ services:
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?Define SEED_ADMIN_PASSWORD en .env}
       SEED_OPERADOR_USERNAME: ${SEED_OPERADOR_USERNAME:?Define SEED_OPERADOR_USERNAME en .env}
       SEED_OPERADOR_PASSWORD: ${SEED_OPERADOR_PASSWORD:?Define SEED_OPERADOR_PASSWORD en .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://parqueaderomvp-front.vercel.app,http://localhost:5173,http://127.0.0.1:5173}
     depends_on:
       db:
         condition: service_healthy
