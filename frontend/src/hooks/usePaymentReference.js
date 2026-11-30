@@ -1,6 +1,10 @@
 import { useCallback, useState } from "react";
 
-import { validatePaymentCode } from "../api/paymentService.js";
+import {
+  confirmGatewayPayment,
+  createGatewayIntent,
+  validatePaymentCode,
+} from "../api/paymentService.js";
 
 function resolverMensajeErrorCodigo(requestError) {
   const codigo = requestError?.codigo ?? requestError?.detail?.codigo ?? null;
@@ -28,6 +32,7 @@ export function usePaymentReference({ onPaymentConfirmed, onToast } = {}) {
   const [codigo, setCodigo] = useState("");
   const [detalle, setDetalle] = useState(null);
   const [loadingValidate, setLoadingValidate] = useState(false);
+  const [loadingGateway, setLoadingGateway] = useState(false);
   const [error, setError] = useState("");
   const [confirmadoMsg, setConfirmadoMsg] = useState("");
 
@@ -74,17 +79,74 @@ export function usePaymentReference({ onPaymentConfirmed, onToast } = {}) {
     [codigo, onPaymentConfirmed, onToast],
   );
 
+  const pagarConPasarela = useCallback(
+    async ({ cobroId, medio }) => {
+      if (!cobroId) {
+        setError("Selecciona un cobro pendiente para pagar con pasarela.");
+        return null;
+      }
+
+      setLoadingGateway(true);
+      setError("");
+      setConfirmadoMsg("");
+      try {
+        const intencion = await createGatewayIntent({
+          cobro_id: cobroId,
+          medio,
+        });
+        const confirmacion = await confirmGatewayPayment({
+          referencia_pasarela: intencion.referencia_pasarela,
+        });
+        if (!confirmacion.aprobado) {
+          setDetalle(null);
+          setError(confirmacion.motivo || "La pasarela rechazó el pago.");
+          return confirmacion;
+        }
+        const codigoRef =
+          confirmacion.codigo_referencia ||
+          codigo ||
+          confirmacion.referencia_pasarela;
+        setDetalle({
+          ...confirmacion,
+          codigo_referencia: codigoRef,
+        });
+        if (confirmacion.codigo_referencia) {
+          setCodigo(confirmacion.codigo_referencia);
+        }
+        setConfirmadoMsg(
+          `Pago aprobado por pasarela (${confirmacion.medio} · ${confirmacion.referencia_pasarela}). Salida habilitada para ${confirmacion.placa}.`,
+        );
+        onToast?.({
+          variant: "success",
+          title: "Pago con pasarela aprobado",
+          message: `${confirmacion.medio} · ${confirmacion.referencia_pasarela}`,
+        });
+        onPaymentConfirmed?.(confirmacion);
+        return confirmacion;
+      } catch (requestError) {
+        setDetalle(null);
+        setError(resolverMensajeErrorCodigo(requestError));
+        return null;
+      } finally {
+        setLoadingGateway(false);
+      }
+    },
+    [codigo, onPaymentConfirmed, onToast],
+  );
+
   return {
     codigo,
     setCodigo: (value) => setCodigo(String(value || "").toUpperCase()),
     detalle,
     setDetalle,
     loadingValidate,
+    loadingGateway,
     error,
     setError,
     confirmadoMsg,
     setConfirmadoMsg,
     reset,
     validarPago,
+    pagarConPasarela,
   };
 }

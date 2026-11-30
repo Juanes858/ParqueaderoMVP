@@ -18,7 +18,11 @@ import {
 import { getSiteOccupancy } from "../api/capacityService.js";
 import { ApiError } from "../api/client.js";
 import { listCarriles } from "../api/carrilService.js";
-import { validatePaymentCode } from "../api/paymentService.js";
+import {
+  confirmGatewayPayment,
+  createGatewayIntent,
+  validatePaymentCode,
+} from "../api/paymentService.js";
 import { listOperatorTariffs } from "../api/tariffService.js";
 import { AuthContext } from "../auth/authContext.js";
 import ToastProvider from "../context/ToastProvider.jsx";
@@ -36,6 +40,8 @@ vi.mock("../api/carrilService.js", () => ({
 }));
 vi.mock("../api/paymentService.js", () => ({
   validatePaymentCode: vi.fn(),
+  createGatewayIntent: vi.fn(),
+  confirmGatewayPayment: vi.fn(),
 }));
 vi.mock("../api/tariffService.js", () => ({
   listOperatorTariffs: vi.fn().mockResolvedValue([]),
@@ -1881,4 +1887,164 @@ it("muestra entrada ABIERTO con cifras por tipo cuando ambos tienen cupo libre y
   expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
     "ABIERTO",
   );
+});
+
+it("al elegir Pagar con pasarela crea intención y luego confirma para el cobro seleccionado", async () => {
+  listActiveVehicles.mockResolvedValue([
+    {
+      placa: "PAS123",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+      tipo_vehiculo: "CARRO",
+      hora_entrada: "2026-03-10T10:00:00Z",
+      cobro_id: "cobro-pas-1",
+      codigo_referencia: "REF-PAS001",
+      valor: "12000.00",
+      estado_cobro: "PENDIENTE",
+      estado_operativo: "PENDIENTE_PAGO",
+    },
+  ]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  createGatewayIntent.mockResolvedValueOnce({
+    intento_id: "int-1",
+    cobro_id: "cobro-pas-1",
+    referencia_pasarela: "PAS-AABB112233",
+    medio: "PSE",
+    valor: "12000.00",
+    estado: "PENDIENTE",
+    creado_en: "2026-03-10T11:00:00Z",
+  });
+  confirmGatewayPayment.mockResolvedValueOnce({
+    intento_id: "int-1",
+    referencia_pasarela: "PAS-AABB112233",
+    estado_intento: "CONFIRMADO",
+    aprobado: true,
+    cobro_id: "cobro-pas-1",
+    estado_cobro: "PAGADO",
+    pago_id: "pago-pas-1",
+    pase_id: "pase-pas-1",
+    medio: "PSE",
+    valor_pagado: "12000.00",
+    codigo_referencia: "REF-PAS001",
+    placa: "PAS123",
+    dia_operativo: "2026-03-10",
+    pagado_en: "2026-03-10T11:00:05Z",
+    vence_pase_en: "2026-03-11T11:00:00Z",
+    salida_habilitada: true,
+    repetido: false,
+    motivo: "Pago aprobado por la pasarela simulada.",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(listCarriles).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("button", { name: /Vehículos activos/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /Validar pago/i }));
+
+  fireEvent.change(screen.getByLabelText("Medio de pago pasarela"), {
+    target: { value: "PSE" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Pagar con pasarela/i }));
+
+  await waitFor(() => expect(createGatewayIntent).toHaveBeenCalledTimes(1));
+  expect(createGatewayIntent).toHaveBeenCalledWith({
+    cobro_id: "cobro-pas-1",
+    medio: "PSE",
+  });
+  await waitFor(() => expect(confirmGatewayPayment).toHaveBeenCalledTimes(1));
+  expect(confirmGatewayPayment).toHaveBeenCalledWith({
+    referencia_pasarela: "PAS-AABB112233",
+  });
+});
+
+it("muestra Pagado / Listo para Salir y la referencia tras confirmar pago con pasarela", async () => {
+  listActiveVehicles.mockResolvedValue([
+    {
+      placa: "PAS456",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+      tipo_vehiculo: "CARRO",
+      hora_entrada: "2026-03-10T10:00:00Z",
+      cobro_id: "cobro-pas-2",
+      codigo_referencia: "REF-PAS002",
+      valor: "12000.00",
+      estado_cobro: "PENDIENTE",
+      estado_operativo: "PENDIENTE_PAGO",
+    },
+  ]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  createGatewayIntent.mockResolvedValueOnce({
+    intento_id: "int-2",
+    cobro_id: "cobro-pas-2",
+    referencia_pasarela: "PAS-CCDD445566",
+    medio: "NEQUI",
+    valor: "12000.00",
+    estado: "PENDIENTE",
+    creado_en: "2026-03-10T11:00:00Z",
+  });
+  confirmGatewayPayment.mockResolvedValueOnce({
+    intento_id: "int-2",
+    referencia_pasarela: "PAS-CCDD445566",
+    estado_intento: "CONFIRMADO",
+    aprobado: true,
+    cobro_id: "cobro-pas-2",
+    estado_cobro: "PAGADO",
+    pago_id: "pago-pas-2",
+    pase_id: "pase-pas-2",
+    medio: "NEQUI",
+    valor_pagado: "12000.00",
+    codigo_referencia: "REF-PAS002",
+    placa: "PAS456",
+    dia_operativo: "2026-03-10",
+    pagado_en: "2026-03-10T11:00:05Z",
+    vence_pase_en: "2026-03-11T11:00:00Z",
+    salida_habilitada: true,
+    repetido: false,
+    motivo: "Pago aprobado por la pasarela simulada.",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(listCarriles).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole("button", { name: /Vehículos activos/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /Validar pago/i }));
+
+  fireEvent.change(screen.getByLabelText("Medio de pago pasarela"), {
+    target: { value: "NEQUI" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Pagar con pasarela/i }));
+
+  expect(await screen.findByTestId("estado-badge")).toHaveTextContent(
+    "Pagado / Listo para Salir",
+  );
+  expect(screen.getByTestId("caja-referencia-pasarela")).toHaveTextContent(
+    "PAS-CCDD445566",
+  );
+  expect(screen.getByText(/REF-PAS002/)).toBeInTheDocument();
 });

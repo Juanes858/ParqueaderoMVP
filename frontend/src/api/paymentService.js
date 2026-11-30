@@ -19,3 +19,11 @@ export function validatePaymentCode(codigoReferencia) {
     codigo_referencia: normalized,
   });
 }
+
+export function createGatewayIntent(payload) {
+  return apiClient.post("/api/v1/pagos/pasarela/intencion", payload);
+}
+
+export function confirmGatewayPayment(payload) {
+  return apiClient.post("/api/v1/pagos/pasarela/confirmar", payload);
+}

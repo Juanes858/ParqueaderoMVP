@@ -10,6 +10,8 @@ import { IconCheckCircle } from "../Icons.jsx";
 export default function CashValidationView({
   initialCode = "",
   initialPlate = "",
+  initialCobroId = "",
+  vehiculosActivos = [],
   carrilesSalida,
   carrilSalidaId,
   onSelectCarrilSalida,
@@ -22,15 +24,28 @@ export default function CashValidationView({
     setCodigo,
     detalle,
     loadingValidate,
+    loadingGateway,
     error,
     setError,
     confirmadoMsg,
     reset,
     validarPago,
+    pagarConPasarela,
   } = usePaymentReference({ onPaymentConfirmed, onToast });
 
   const [placaSalida, setPlacaSalida] = useState(initialPlate);
+  const [medioPasarela, setMedioPasarela] = useState("TARJETA");
   const [loadingExit, setLoadingExit] = useState(false);
+
+  const vehiculoCoincidente = vehiculosActivos.find(
+    (item) =>
+      (codigo && item.codigo_referencia === codigo) ||
+      (placaSalida && normalizarPlaca(item.placa) === normalizarPlaca(placaSalida)),
+  );
+  const cobroIdObjetivo =
+    (initialCobroId && (!codigo || codigo === initialCode) ? initialCobroId : "") ||
+    vehiculoCoincidente?.cobro_id ||
+    "";
 
   useEffect(() => {
     reset(initialCode);
@@ -41,6 +56,16 @@ export default function CashValidationView({
     event.preventDefault();
     const resultado = await validarPago();
     if (resultado?.placa) {
+      setPlacaSalida(resultado.placa);
+    }
+  }
+
+  async function handlePagarPasarela() {
+    const resultado = await pagarConPasarela({
+      cobroId: cobroIdObjetivo,
+      medio: medioPasarela,
+    });
+    if (resultado?.aprobado && resultado?.placa) {
       setPlacaSalida(resultado.placa);
     }
   }
@@ -89,11 +114,32 @@ export default function CashValidationView({
           </label>
           <button
             className="button button-primary"
-            disabled={loadingValidate}
+            disabled={loadingValidate || loadingGateway}
             type="submit"
           >
             <IconCheckCircle />
             {loadingValidate ? "Validando..." : "Validar pago"}
+          </button>
+          <label className="field">
+            <span className="field-label">Medio pasarela</span>
+            <select
+              aria-label="Medio de pago pasarela"
+              disabled={loadingValidate || loadingGateway}
+              onChange={(event) => setMedioPasarela(event.target.value)}
+              value={medioPasarela}
+            >
+              <option value="TARJETA">TARJETA</option>
+              <option value="PSE">PSE</option>
+              <option value="NEQUI">NEQUI</option>
+            </select>
+          </label>
+          <button
+            className="button button-navy"
+            disabled={loadingValidate || loadingGateway || !cobroIdObjetivo}
+            onClick={handlePagarPasarela}
+            type="button"
+          >
+            {loadingGateway ? "Procesando..." : "Pagar con pasarela"}
           </button>
         </form>
 
@@ -105,6 +151,14 @@ export default function CashValidationView({
                   Vehículo asociado · {detalle.codigo_referencia}
                 </span>
                 <h3>{detalle.placa}</h3>
+                {detalle.referencia_pasarela && (
+                  <p
+                    className="muted tabular-nums"
+                    data-testid="caja-referencia-pasarela"
+                  >
+                    Pasarela ({detalle.medio}): {detalle.referencia_pasarela}
+                  </p>
+                )}
               </div>
               <EstadoBadge estado="LISTO_PARA_SALIR" />
             </div>

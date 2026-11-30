@@ -85,7 +85,11 @@ export function useOperatorController({
   const [activeModal, setActiveModal] = useState(() =>
     estadoInicial?.requiereManual ? "manual" : null,
   );
-  const [prefillPago, setPrefillPago] = useState({ codigo: "", placa: "" });
+  const [prefillPago, setPrefillPago] = useState({
+    codigo: "",
+    placa: "",
+    cobroId: "",
+  });
   const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
   const [ultimaOperacionEntrada, setUltimaOperacionEntrada] = useState(null);
   const [ultimaOperacionSalida, setUltimaOperacionSalida] = useState(null);
@@ -821,9 +825,13 @@ export function useOperatorController({
   }, [limpiarMensajes]);
 
   const abrirModalPago = useCallback(
-    (codigo = "", placaRef = "") => {
+    (codigo = "", placaRef = "", cobroId = "") => {
       limpiarMensajes();
-      setPrefillPago({ codigo: codigo || "", placa: placaRef || "" });
+      setPrefillPago({
+        codigo: codigo || "",
+        placa: placaRef || "",
+        cobroId: cobroId || "",
+      });
       setActiveModal("pago");
     },
     [limpiarMensajes],
@@ -846,6 +854,7 @@ export function useOperatorController({
     setPrefillPago({
       codigo: vehiculo?.codigo_referencia || "",
       placa: vehiculo?.placa || "",
+      cobroId: vehiculo?.cobro_id || "",
     });
     setVentanaActiva("caja");
   }, []);

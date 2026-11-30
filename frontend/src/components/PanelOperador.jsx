@@ -28,6 +28,7 @@ export function PanelOperador({
     setCarrilEntradaId,
     carrilSalidaId,
     setCarrilSalidaId,
+    vehiculosActivos,
     vehiculosFiltrados,
     tarifasVigentes,
     sinTarifasActivas,
@@ -148,12 +149,14 @@ export function PanelOperador({
         <CashValidationView
           carrilSalidaId={carrilSalidaId}
           carrilesSalida={carrilesSalida}
+          initialCobroId={prefillPago.cobroId}
           initialCode={prefillPago.codigo}
           initialPlate={prefillPago.placa}
           onExitVehicle={validarSalida}
           onPaymentConfirmed={() => void refrescarVehiculosActivos()}
           onSelectCarrilSalida={setCarrilSalidaId}
           onToast={showToast}
+          vehiculosActivos={vehiculosActivos}
         />
       )}
 
