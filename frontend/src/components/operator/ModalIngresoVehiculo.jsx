@@ -74,6 +74,19 @@ export default function ModalIngresoVehiculo({
     });
     if (ok) {
       setPlaca("");
+      onClose();
+    }
+  }
+
+  async function handleImageChange(event) {
+    setLocalError("");
+    const resultado = await onSelectImagen(event, {
+      placaSimulada: normalizarPlaca(placa),
+      confianzaSimulada: Number(confianza),
+    });
+    if (resultado?.tipo_movimiento === "ENTRADA") {
+      setPlaca("");
+      onClose();
     }
   }
 
@@ -174,12 +187,7 @@ export default function ModalIngresoVehiculo({
                 accept="image/jpeg,image/png,image/gif,image/webp"
                 disabled={cargando || !carrilEntradaId}
                 hidden
-                onChange={(event) =>
-                  onSelectImagen(event, {
-                    placaSimulada: normalizarPlaca(placa),
-                    confianzaSimulada: Number(confianza),
-                  })
-                }
+                onChange={handleImageChange}
                 type="file"
               />
             </label>

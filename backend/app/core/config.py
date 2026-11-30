@@ -1,13 +1,50 @@
 from __future__ import annotations
 
+import json
 from datetime import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 if TYPE_CHECKING:
     from app.core.operating_day import OperatingDayConfiguration, OperatingPeriod
+
+DEFAULT_CORS_ORIGINS = (
+    "https://parqueaderomvp-front.vercel.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+
+
+def parse_cors_origins(value: str | list[str] | tuple[str, ...]) -> list[str]:
+    """Convierte CORS_ORIGINS (lista o cadena con comas) en una lista limpia."""
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list):
+                raise ValueError(
+                    "CORS_ORIGINS debe ser una lista JSON o cadena separada por comas."
+                )
+            items = [str(item) for item in parsed]
+        else:
+            items = raw.split(",")
+    else:
+        items = [str(item) for item in value]
+
+    origins: list[str] = []
+    for item in items:
+        origin = item.strip().rstrip("/")
+        if not origin:
+            continue
+        if origin == "*":
+            raise ValueError("CORS_ORIGINS no debe incluir el comodín '*'.")
+        if origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 class Settings(BaseSettings):
@@ -53,6 +90,17 @@ class Settings(BaseSettings):
     seed_admin_password: str = Field(validation_alias="SEED_ADMIN_PASSWORD")
     seed_operador_username: str = Field(validation_alias="SEED_OPERADOR_USERNAME")
     seed_operador_password: str = Field(validation_alias="SEED_OPERADOR_PASSWORD")
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_CORS_ORIGINS),
+        validation_alias="CORS_ORIGINS",
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _validate_cors_origins(
+        cls, value: str | list[str] | tuple[str, ...]
+    ) -> list[str]:
+        return parse_cors_origins(value)
 
     model_config = SettingsConfigDict(
         env_file=".env",

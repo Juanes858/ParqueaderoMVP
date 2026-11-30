@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -11,8 +12,10 @@ import {
   listActiveVehicles,
   registerEntryByImage,
   registerExit,
+  registerExitByImage,
   registerSimulatedEntry,
 } from "../api/accessService.js";
+import { getSiteOccupancy } from "../api/capacityService.js";
 import { ApiError } from "../api/client.js";
 import { listCarriles } from "../api/carrilService.js";
 import { validatePaymentCode } from "../api/paymentService.js";
@@ -25,6 +28,7 @@ vi.mock("../api/accessService.js", () => ({
   registerEntryByImage: vi.fn(),
   registerSimulatedEntry: vi.fn(),
   registerExit: vi.fn(),
+  registerExitByImage: vi.fn(),
   listActiveVehicles: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../api/carrilService.js", () => ({
@@ -264,7 +268,9 @@ it("envía la imagen automáticamente y actualiza vehículos activos", async () 
     "PAY-4411",
   );
 
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
   fireEvent.click(screen.getByRole("button", { name: /Vehículos activos/i }));
   expect(await screen.findByText("PAY-4411")).toBeInTheDocument();
 });
@@ -353,7 +359,7 @@ it("muestra error de la API sin dejar la pantalla en blanco", async () => {
   expect(screen.getByText(/Panel del carril/i)).toBeInTheDocument();
 });
 
-it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada", async () => {
+it("muestra la instrucción del carril de salida si la imagen detecta un vehículo ya dentro", async () => {
   listActiveVehicles.mockResolvedValue([]);
   listCarriles.mockResolvedValue([
     {
@@ -381,17 +387,14 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
       tipo_movimiento: "ENTRADA",
       barrera_abre: true,
     })
-    .mockResolvedValueOnce({
-      placa: "ABC123",
-      confianza_lpr: 0.92,
-      cobro_creado: false,
-      valor: "12000.00",
-      cobro_id: "charge-1",
-      codigo_referencia: "PAY-7001",
-      tipo_movimiento: "SALIDA",
-      barrera_abre: false,
-      motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
-    });
+    .mockRejectedValueOnce(
+      new ApiError("La placa ABC123 ya se encuentra dentro de la sede.", {
+        status: 409,
+        code: "HTTP_409",
+        codigo: "PLACA_YA_DENTRO",
+        mensaje: "La placa ABC123 ya se encuentra dentro de la sede.",
+      }),
+    );
 
   renderConSesion();
   await waitFor(() =>
@@ -406,20 +409,20 @@ it("detecta salida cuando se vuelve a subir la imagen de una placa ya registrada
     target: { files: [image] },
   });
   expect(
-    await screen.findByTestId("codigo-referencia-generado"),
+    await screen.findByTestId("codigo-referencia-actual"),
   ).toHaveTextContent("PAY-7001");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
 
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
   fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
     target: { files: [image] },
   });
 
-  expect(await screen.findByTestId("toast-warning")).toHaveTextContent(
-    /Pago requerido antes de salir/i,
+  expect(await screen.findByTestId("toast-error")).toHaveTextContent(
+    "El vehículo ya está dentro; regístralo en el carril de salida",
   );
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
-  expect(screen.getByText(/✕ BARRERA CERRADA/i)).toBeInTheDocument();
-  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Cobro pendiente");
-  expect(screen.getByRole("button", { name: /^Validar código$/i })).toBeInTheDocument();
 });
 
 it("elimina botones redundantes y pago en efectivo, y permite atajos Alt+1/2/3 ocultos", async () => {
@@ -553,11 +556,13 @@ it("genera código de referencia en el modal de ingreso y valida el pago por ref
   });
   fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
 
-  expect(await screen.findByTestId("codigo-referencia-generado")).toHaveTextContent(
+  expect(await screen.findByTestId("codigo-referencia-actual")).toHaveTextContent(
     "REF-A7K9M2P4",
   );
-  expect(screen.getByRole("button", { name: /Copiar código/i })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /Cerrar ventana/i }));
+  expect(screen.getByRole("button", { name: /Copiar/i })).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
 
   fireEvent.keyDown(window, { key: "2", altKey: true });
   fireEvent.change(screen.getByTestId("input-codigo-referencia"), {
@@ -924,5 +929,956 @@ it("muestra mensajes claros ante PLACA_YA_DENTRO y PLACA_NO_ESTA_DENTRO", async 
   fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "La placa OUT123 no registra ingreso activo dentro de la sede.",
+  );
+});
+
+it("cierra el modal de ingreso tras ingreso exitoso manual o por imagen ENTRADA y lo mantiene abierto si es SALIDA", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-close-1",
+    placa: "MAN123",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-man",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-MAN123",
+  });
+  registerEntryByImage.mockResolvedValueOnce({
+    placa: "SAL123",
+    tipo_vehiculo: "CARRO",
+    confianza_lpr: 0.95,
+    valor: "12000.00",
+    cobro_id: "cobro-sal",
+    codigo_referencia: "REF-SAL123",
+    tipo_movimiento: "SALIDA",
+    barrera_abre: false,
+    motivo: "F-05: Salida rechazada.",
+    ocurrido_en: "2026-03-10T11:00:00Z",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "MAN123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Registrar ingreso" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["jpeg"], "SAL123_0.95.jpg", { type: "image/jpeg" })],
+    },
+  });
+
+  await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
+  expect(
+    screen.getByRole("dialog", { name: "Registrar ingreso" }),
+  ).toBeInTheDocument();
+});
+
+it("cierra el modal de salida por imagen cuando la barrera abre", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "PAG123",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T14:00:00Z",
+    cobro_id: "charge-pag",
+    valor: "12000.00",
+    codigo_referencia: "PAY-1111",
+    confianza_lpr: 0.96,
+    foto_url: "uploads/pag123.jpg",
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+      "lane-out-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  const image = new File(["jpeg"], "PAG123_0.96.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  await waitFor(() => expect(registerExitByImage).toHaveBeenCalledTimes(1));
+  const formData = registerExitByImage.mock.calls[0][0];
+  expect(formData.get("imagen")).toBe(image);
+  expect(formData.get("carril_id")).toBe("lane-out-12345678");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Validar salida" })).not.toBeInTheDocument(),
+  );
+  expect(screen.getByTestId("placa-leida")).toHaveTextContent("PAG123");
+  expect(screen.getByTestId("estado-badge")).toHaveTextContent("Barrera abierta");
+});
+
+it("mantiene abierto el modal de salida mostrando el valor a pagar cuando la barrera no abre", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "PEN123",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: false,
+    motivo: "F-05: Salida rechazada. El vehículo posee una deuda pendiente.",
+    registrado_en: "2026-03-10T14:00:00Z",
+    cobro_id: "charge-pen",
+    valor: "12000.00",
+    codigo_referencia: "PAY-2222",
+    confianza_lpr: 0.94,
+    foto_url: null,
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+      "lane-out-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  const image = new File(["jpeg"], "PEN123_0.94.jpg", { type: "image/jpeg" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  expect(await screen.findByTestId("salida-valor-pagar")).toHaveTextContent(
+    /Valor a pagar:.*12\.000/i,
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Validar salida" }),
+  ).toBeInTheDocument();
+});
+
+function buildOccupancyResponse({ carroOcupados = 12, carroLibres = 8 } = {}) {
+  return {
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: 20,
+      ocupados: carroOcupados,
+      libres: carroLibres,
+      estado: "DISPONIBLE",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: 10,
+      ocupados: 4,
+      libres: 6,
+      estado: "DISPONIBLE",
+    },
+  };
+}
+
+it("actualiza la ocupación de la sede tras un ingreso manual exitoso", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 13, carroLibres: 7 }));
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-ocp-1",
+    placa: "CAR001",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-ocp-1",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-OCP001",
+    tipo_vehiculo: "CARRO",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  await waitFor(() => expect(registerSimulatedEntry).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "7 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("13 ocupados · 7 disponibles")).toBeInTheDocument();
+});
+
+it("actualiza la ocupación de la sede tras un ingreso por imagen exitoso", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 13, carroLibres: 7 }));
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerEntryByImage.mockResolvedValueOnce({
+    placa: "CAR002",
+    tipo_vehiculo: "CARRO",
+    confianza_lpr: 0.95,
+    cobro_creado: true,
+    valor: "12000.00",
+    cobro_id: "cobro-ocp-2",
+    codigo_referencia: "REF-OCP002",
+    franja: "DIURNA",
+    tipo_movimiento: "ENTRADA",
+    barrera_abre: true,
+    ocurrido_en: "2026-03-10T10:05:00Z",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Cargar imagen de placa"), {
+    target: {
+      files: [new File(["png"], "CAR002_0.95.png", { type: "image/png" })],
+    },
+  });
+
+  await waitFor(() => expect(registerEntryByImage).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "7 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("13 ocupados · 7 disponibles")).toBeInTheDocument();
+});
+
+it("actualiza la ocupación de la sede tras una salida manual exitosa", async () => {
+  getSiteOccupancy
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }))
+    .mockResolvedValueOnce(buildOccupancyResponse({ carroOcupados: 11, carroLibres: 9 }));
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExit.mockResolvedValueOnce({
+    placa: "CAR001",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T12:00:00Z",
+    cobro_id: "cobro-ocp-1",
+    valor: "12000.00",
+    codigo_referencia: "REF-OCP001",
+  });
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+  expect(await screen.findByTestId("ocupacion-carro-libres")).toHaveTextContent(
+    "8 / 20 libres",
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
+
+  await waitFor(() => expect(registerExit).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByTestId("ocupacion-carro-libres")).toHaveTextContent(
+      "9 / 20 libres",
+    ),
+  );
+  expect(screen.getByText("11 ocupados · 9 disponibles")).toBeInTheDocument();
+});
+
+it("muestra ABIERTO en el carril de entrada con cupo libre sin depender del carril de salida", async () => {
+  getSiteOccupancy.mockResolvedValueOnce(
+    buildOccupancyResponse({ carroOcupados: 12, carroLibres: 8 }),
+  );
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+
+  renderConSesion();
+
+  const tarjetaEntrada = await screen.findByTestId("tarjeta-carril-entrada");
+  const tarjetaSalida = screen.getByTestId("tarjeta-carril-salida");
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+      "ABIERTO",
+    ),
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "Sin carril",
+  );
+  expect(tarjetaSalida).toHaveTextContent("Sin carril seleccionado");
+});
+
+it("muestra LLENO en el carril de entrada cuando CARRO y MOTO están llenos mientras salida sigue ABIERTO", async () => {
+  getSiteOccupancy.mockResolvedValueOnce({
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: 20,
+      ocupados: 20,
+      libres: 0,
+      estado: "LLENO",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: 10,
+      ocupados: 10,
+      libres: 0,
+      estado: "LLENO",
+    },
+  });
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+
+  renderConSesion();
+
+  const tarjetaEntrada = await screen.findByTestId("tarjeta-carril-entrada");
+  const tarjetaSalida = screen.getByTestId("tarjeta-carril-salida");
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+      "LLENO",
+    ),
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("muestra en cada carril solo su propia última operación de forma independiente", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry
+    .mockResolvedValueOnce({
+      evento_id: "ev-in-1",
+      placa: "ENT111",
+      carril_id: "lane-in-12345678",
+      ocurrido_en: "2026-03-10T10:00:00Z",
+      dia_operativo: "2026-03-10",
+      franja: "DIURNA",
+      cobro_creado: true,
+      cobro_id: "cobro-1",
+      tarifa_id: "tarifa-1",
+      valor: "12000.00",
+      pase_vigente: false,
+      lectura_manual: false,
+      confianza_lpr: 0.98,
+      codigo_referencia: "REF-ENT111",
+      tipo_vehiculo: "CARRO",
+    })
+    .mockResolvedValueOnce({
+      evento_id: "ev-in-2",
+      placa: "ENT333",
+      carril_id: "lane-in-12345678",
+      ocurrido_en: "2026-03-10T10:15:00Z",
+      dia_operativo: "2026-03-10",
+      franja: "DIURNA",
+      cobro_creado: true,
+      cobro_id: "cobro-3",
+      tarifa_id: "tarifa-1",
+      valor: "12000.00",
+      pase_vigente: false,
+      lectura_manual: false,
+      confianza_lpr: 0.98,
+      codigo_referencia: "REF-ENT333",
+      tipo_vehiculo: "CARRO",
+    });
+  registerExit.mockResolvedValueOnce({
+    placa: "SAL222",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T10:10:00Z",
+    cobro_id: "cobro-2",
+    valor: "12000.00",
+    codigo_referencia: "REF-SAL222",
+  });
+
+  renderConSesion();
+
+  const tarjetaEntrada = await screen.findByTestId("tarjeta-carril-entrada");
+  const tarjetaSalida = screen.getByTestId("tarjeta-carril-salida");
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByRole("combobox")).toHaveValue("lane-in-12345678"),
+  );
+
+  // 1. Entrada ENT111 -> solo actualiza carril de entrada
+  fireEvent.click(within(tarjetaEntrada).getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "ENT111" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  const ultimaEntrada = within(tarjetaEntrada).getByTestId("carril-entrada-ultima-operacion");
+  const ultimaSalida = within(tarjetaSalida).getByTestId("carril-salida-ultima-operacion");
+
+  await waitFor(() => expect(ultimaEntrada).toHaveTextContent("ENT111"));
+  expect(ultimaSalida).not.toHaveTextContent("ENT111");
+
+  // 2. Salida SAL222 -> actualiza solo salida; entrada mantiene ENT111
+  fireEvent.click(within(tarjetaSalida).getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
+    target: { value: "SAL222" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
+
+  await waitFor(() => expect(ultimaSalida).toHaveTextContent("SAL222"));
+  expect(ultimaEntrada).toHaveTextContent("ENT111");
+  expect(ultimaEntrada).not.toHaveTextContent("SAL222");
+
+  // 3. Nueva entrada ENT333 -> actualiza entrada; salida mantiene SAL222
+  fireEvent.click(within(tarjetaEntrada).getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "ENT333" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+
+  await waitFor(() => expect(ultimaEntrada).toHaveTextContent("ENT333"));
+  expect(ultimaSalida).toHaveTextContent("SAL222");
+  expect(ultimaSalida).not.toHaveTextContent("ENT333");
+});
+
+it("muestra Sin carril seleccionado en cada tarjeta cuando no hay carril elegido", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([]);
+
+  renderConSesion();
+
+  const tarjetaEntrada = await screen.findByTestId("tarjeta-carril-entrada");
+  const tarjetaSalida = screen.getByTestId("tarjeta-carril-salida");
+
+  await waitFor(() => expect(listCarriles).toHaveBeenCalledTimes(2));
+  expect(tarjetaEntrada).toHaveTextContent("Sin carril seleccionado");
+  expect(tarjetaSalida).toHaveTextContent("Sin carril seleccionado");
+});
+
+it("abre Validar salida con el campo de placa vacío aunque el último ingreso tuviera placa", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-sal-1",
+    placa: "CAR001",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-1",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-CAR001",
+    tipo_vehiculo: "CARRO",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Registrar ingreso" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  expect(screen.getByLabelText("Placa de salida")).toHaveValue("");
+});
+
+it("envía imagen de salida sin placa_simulada cuando no se escribió placa tras un ingreso previo", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-sal-2",
+    placa: "CAR001",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-1",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-CAR001",
+    tipo_vehiculo: "CARRO",
+  });
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "CAR002",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T11:00:00Z",
+    cobro_id: "cobro-2",
+    valor: "12000.00",
+    codigo_referencia: "REF-CAR002",
+    confianza_lpr: 0.95,
+    foto_url: "uploads/car002.jpg",
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Registrar ingreso" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  const image = new File(["png"], "CAR002_0.95.png", { type: "image/png" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  await waitFor(() => expect(registerExitByImage).toHaveBeenCalledTimes(1));
+  const formData = registerExitByImage.mock.calls[0][0];
+  expect(formData.get("imagen")).toBe(image);
+  expect(formData.has("placa_simulada")).toBe(false);
+  expect(formData.has("confianza_simulada")).toBe(false);
+});
+
+it("envía placa_simulada al subir imagen de salida si el operador escribió una placa", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerExitByImage.mockResolvedValueOnce({
+    placa: "XYZ789",
+    carril_id: "lane-out-12345678",
+    tipo_vehiculo: "CARRO",
+    barrera_abre: true,
+    motivo: "Salida autorizada mediante un pase vigente.",
+    registrado_en: "2026-03-10T11:00:00Z",
+    cobro_id: "cobro-3",
+    valor: "12000.00",
+    codigo_referencia: "REF-XYZ789",
+    confianza_lpr: 0.98,
+    foto_url: "uploads/xyz789.jpg",
+    tipo_movimiento: "SALIDA",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de salida" })).toHaveValue(
+      "lane-out-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.change(screen.getByLabelText("Placa de salida"), {
+    target: { value: "xyz-789" },
+  });
+  const image = new File(["png"], "CAR002_0.95.png", { type: "image/png" });
+  fireEvent.change(screen.getByLabelText("Cargar imagen de salida"), {
+    target: { files: [image] },
+  });
+
+  await waitFor(() => expect(registerExitByImage).toHaveBeenCalledTimes(1));
+  const formData = registerExitByImage.mock.calls[0][0];
+  expect(formData.get("placa_simulada")).toBe("XYZ789");
+});
+
+it("exige ingresar placa en salida manual sin usar la placa del último ingreso", async () => {
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+  registerSimulatedEntry.mockResolvedValueOnce({
+    evento_id: "ev-sal-4",
+    placa: "CAR001",
+    carril_id: "lane-in-12345678",
+    ocurrido_en: "2026-03-10T10:00:00Z",
+    dia_operativo: "2026-03-10",
+    franja: "DIURNA",
+    cobro_creado: true,
+    cobro_id: "cobro-1",
+    tarifa_id: "tarifa-1",
+    valor: "12000.00",
+    pase_vigente: false,
+    lectura_manual: false,
+    confianza_lpr: 0.98,
+    codigo_referencia: "REF-CAR001",
+    tipo_vehiculo: "CARRO",
+  });
+
+  renderConSesion();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Carril de entrada" })).toHaveValue(
+      "lane-in-12345678",
+    ),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-ingreso"));
+  fireEvent.change(screen.getByLabelText("Placa"), {
+    target: { value: "CAR001" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar ingreso/i }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Registrar ingreso" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByTestId("btn-abrir-salida"));
+  fireEvent.click(screen.getByRole("button", { name: /Confirmar salida/i }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Ingresa la placa del vehículo para validar la salida.",
+  );
+  expect(registerExit).not.toHaveBeenCalled();
+});
+
+async function renderCarrilesConOcupacion({
+  carroLibres,
+  carroCapacidad = 20,
+  motoLibres,
+  motoCapacidad = 10,
+}) {
+  getSiteOccupancy.mockResolvedValueOnce({
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: carroCapacidad,
+      ocupados: carroCapacidad - carroLibres,
+      libres: carroLibres,
+      estado: carroLibres === 0 ? "LLENO" : "DISPONIBLE",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: motoCapacidad,
+      ocupados: motoCapacidad - motoLibres,
+      libres: motoLibres,
+      estado: motoLibres === 0 ? "LLENO" : "DISPONIBLE",
+    },
+  });
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+
+  return {
+    tarjetaEntrada: await screen.findByTestId("tarjeta-carril-entrada"),
+    tarjetaSalida: screen.getByTestId("tarjeta-carril-salida"),
+  };
+}
+
+it("mantiene entrada ABIERTO si carros está LLENO pero motos tiene cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 0,
+    motoLibres: 6,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+      /Carros.*LLENO.*0 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*DISPONIBLE.*6 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("mantiene entrada ABIERTO si motos está LLENO pero carros tiene cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 5,
+    motoLibres: 0,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+      /Motos.*LLENO.*0 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+    /Carros.*DISPONIBLE.*5 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("muestra entrada LLENO solo cuando carros y motos están LLENO y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 0,
+    motoLibres: 0,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+      "LLENO",
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+    /Carros.*LLENO.*0 libres/i,
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*LLENO.*0 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("muestra entrada ABIERTO con cifras por tipo cuando ambos tienen cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 8,
+    motoLibres: 6,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+      /Carros.*DISPONIBLE.*8 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*DISPONIBLE.*6 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
   );
 });

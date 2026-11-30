@@ -4,6 +4,7 @@ import {
   listActiveVehicles,
   registerEntryByImage,
   registerExit,
+  registerExitByImage,
   registerSimulatedEntry,
 } from "../api/accessService.js";
 import { listCarriles } from "../api/carrilService.js";
@@ -85,6 +86,13 @@ export function useOperatorController({
     estadoInicial?.requiereManual ? "manual" : null,
   );
   const [prefillPago, setPrefillPago] = useState({ codigo: "", placa: "" });
+  const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+  const [ultimaOperacionEntrada, setUltimaOperacionEntrada] = useState(null);
+  const [ultimaOperacionSalida, setUltimaOperacionSalida] = useState(null);
+
+  const refrescarOcupacion = useCallback(() => {
+    setActualizacionOcupacion((actual) => actual + 1);
+  }, []);
 
   const limpiarMensajes = useCallback(() => {
     setMensajeError("");
@@ -250,6 +258,18 @@ export function useOperatorController({
         error: null,
       });
 
+      setUltimaOperacionEntrada({
+        placa: data.placa,
+        tipoVehiculo: ticket.tipoVehiculo,
+        resumen: data.pase_vigente
+          ? "Pase vigente · Barrera abierta"
+          : data.codigo_referencia
+            ? `Ingreso registrado · ${data.codigo_referencia}`
+            : "Ingreso registrado (tarifa $0)",
+        hora: data.ocurrido_en,
+        ok: true,
+      });
+
       const detalleCobro = data.pase_vigente
         ? `Entrada registrada para ${data.placa} con pase vigente del día (ya pagado previamente).`
         : data.cobro_id
@@ -269,14 +289,36 @@ export function useOperatorController({
   );
 
   const aplicarErrorOperacion = useCallback(
-    (requestError, { fallbackMessage, placaDetectada = "" } = {}) => {
+    (
+      requestError,
+      { fallbackMessage, placaDetectada = "", mensajeOverride, carril } = {},
+    ) => {
       const codigo =
         requestError?.codigo ?? requestError?.detail?.codigo ?? null;
       const msg =
+        mensajeOverride ??
         requestError?.mensaje ??
         requestError?.detail?.mensaje ??
         requestError?.message ??
         fallbackMessage;
+
+      if (carril === "ENTRADA") {
+        setUltimaOperacionEntrada({
+          placa: placaDetectada,
+          tipoVehiculo: "",
+          resumen: msg,
+          hora: null,
+          ok: false,
+        });
+      } else if (carril === "SALIDA") {
+        setUltimaOperacionSalida({
+          placa: placaDetectada,
+          tipoVehiculo: "",
+          resumen: msg,
+          hora: null,
+          ok: false,
+        });
+      }
 
       if (codigo === "CUPO_LLENO" || codigo === "SIN_CUPOS_CONFIGURADOS") {
         setPanel((actual) => ({
@@ -403,11 +445,13 @@ export function useOperatorController({
         });
         setPlaca("");
         await refrescarVehiculosActivos();
+        refrescarOcupacion();
         return true;
       } catch (requestError) {
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible registrar el ingreso del vehículo.",
           placaDetectada: placaObjetivo,
+          carril: "ENTRADA",
         });
         return false;
       } finally {
@@ -422,6 +466,7 @@ export function useOperatorController({
       confianza,
       limpiarMensajes,
       placa,
+      refrescarOcupacion,
       refrescarVehiculosActivos,
       showToast,
     ],
@@ -430,7 +475,7 @@ export function useOperatorController({
   const manejarSubidaImagen = useCallback(
     async (event, overrides = {}) => {
       const archivo = event?.target?.files?.[0];
-      if (!archivo) return;
+      if (!archivo) return null;
 
       limpiarMensajes();
       if (!carrilEntradaId) {
@@ -438,7 +483,7 @@ export function useOperatorController({
           "Selecciona un carril de entrada antes de subir la imagen.",
         );
         if (event.target) event.target.value = "";
-        return;
+        return null;
       }
 
       setCargando(true);
@@ -484,6 +529,15 @@ export function useOperatorController({
             ultimoMovimiento: "SALIDA",
             error: abre ? null : data.motivo,
           });
+          setUltimaOperacionSalida({
+            placa: data.placa,
+            tipoVehiculo: describirTipoVehiculoApi(data.tipo_vehiculo),
+            resumen: abre
+              ? "Salida autorizada · Barrera abierta"
+              : "Salida retenida · Cobro pendiente",
+            hora: data.ocurrido_en,
+            ok: abre,
+          });
           if (abre) {
             const msg = `Salida detectada y autorizada para ${data.placa}.`;
             setMensajeExito(msg);
@@ -507,14 +561,26 @@ export function useOperatorController({
           });
         }
         await refrescarVehiculosActivos();
+        if (data.tipo_movimiento !== "SALIDA" || data.barrera_abre) {
+          refrescarOcupacion();
+        }
+        return data;
       } catch (requestError) {
         const placaDetectada =
           normalizarPlaca(overrides.placaSimulada ?? placa) ||
           extraerPlacaDesdeNombreArchivo(archivo.name);
+        const codigo =
+          requestError?.codigo ?? requestError?.detail?.codigo ?? null;
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible procesar la imagen del vehículo.",
           placaDetectada,
+          carril: "ENTRADA",
+          mensajeOverride:
+            codigo === "PLACA_YA_DENTRO"
+              ? "El vehículo ya está dentro; regístralo en el carril de salida"
+              : undefined,
         });
+        return null;
       } finally {
         setCargando(false);
         if (event?.target) {
@@ -530,6 +596,7 @@ export function useOperatorController({
       confianza,
       limpiarMensajes,
       placa,
+      refrescarOcupacion,
       refrescarVehiculosActivos,
       showToast,
     ],
@@ -552,6 +619,73 @@ export function useOperatorController({
     [placaManual, registrarEntradaManual],
   );
 
+  const aplicarResultadoSalida = useCallback(
+    async (data, placaFallback) => {
+      const limpia = normalizarPlaca(data?.placa ?? placaFallback);
+      const abre = Boolean(data.barrera_abre);
+      setPanel((actual) => ({
+        ...actual,
+        placa: data.placa || limpia,
+        confianza: data.confianza_lpr ?? actual.confianza,
+        tipoVehiculo: data.tipo_vehiculo
+          ? describirTipoVehiculoApi(data.tipo_vehiculo)
+          : actual.tipoVehiculo,
+        estado: abre ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
+        barreraAbierta: abre,
+        motivoBarrera:
+          data.motivo ||
+          (abre
+            ? `Salida autorizada para ${limpia}.`
+            : "La barrera no abrió por saldo pendiente."),
+        ultimaActualizacion: data.registrado_en,
+        fotoUrl: data.foto_url ?? null,
+        cobroId: data.cobro_id ?? actual.cobroId,
+        valorPagar:
+          data.valor !== undefined && data.valor !== null
+            ? Number(data.valor)
+            : actual.valorPagar,
+        codigoReferencia: data.codigo_referencia ?? actual.codigoReferencia,
+        requiereManual: false,
+        ultimoMovimiento: "SALIDA",
+        error: abre ? null : data.motivo,
+      }));
+      setUltimaOperacionSalida({
+        placa: data.placa || limpia,
+        tipoVehiculo: data.tipo_vehiculo
+          ? describirTipoVehiculoApi(data.tipo_vehiculo)
+          : "",
+        resumen: abre
+          ? "Salida autorizada · Barrera abierta"
+          : "Salida retenida · Cobro pendiente",
+        hora: data.registrado_en,
+        ok: abre,
+      });
+      if (abre) {
+        setMensajeExito(data.motivo || `Salida autorizada para ${limpia}.`);
+        showToast({
+          variant: "success",
+          title: "Salida autorizada",
+          message: data.motivo || `Barrera abierta para ${limpia}.`,
+        });
+      } else {
+        setMensajeError(
+          data.motivo || "La barrera no abrió por saldo pendiente.",
+        );
+        showToast({
+          variant: "warning",
+          title: "Salida retenida",
+          message: data.motivo || "Valida primero el código de referencia.",
+        });
+      }
+      await refrescarVehiculosActivos();
+      if (abre) {
+        refrescarOcupacion();
+      }
+      return data;
+    },
+    [refrescarOcupacion, refrescarVehiculosActivos, showToast],
+  );
+
   const validarSalida = useCallback(
     async (placaObjetivo) => {
       limpiarMensajes();
@@ -560,9 +694,9 @@ export function useOperatorController({
         return null;
       }
 
-      const limpia = normalizarPlaca(placaObjetivo ?? (placa || panel.placa));
+      const limpia = normalizarPlaca(placaObjetivo ?? placa);
       if (!limpia) {
-        setMensajeError("Ingresa o selecciona una placa para validar la salida.");
+        setMensajeError("Ingresa la placa del vehículo para validar la salida.");
         return null;
       }
 
@@ -572,54 +706,12 @@ export function useOperatorController({
           placa: limpia,
           carril_id: carrilSalidaId,
         });
-        const abre = Boolean(data.barrera_abre);
-        setPanel((actual) => ({
-          ...actual,
-          placa: data.placa || limpia,
-          tipoVehiculo: data.tipo_vehiculo
-            ? describirTipoVehiculoApi(data.tipo_vehiculo)
-            : actual.tipoVehiculo,
-          estado: abre ? "BARRERA_ABIERTA" : "COBRO_PENDIENTE",
-          barreraAbierta: abre,
-          motivoBarrera:
-            data.motivo ||
-            (abre
-              ? `Salida autorizada para ${limpia}.`
-              : "La barrera no abrió por saldo pendiente."),
-          ultimaActualizacion: data.registrado_en,
-          cobroId: data.cobro_id ?? actual.cobroId,
-          valorPagar:
-            data.valor !== undefined && data.valor !== null
-              ? Number(data.valor)
-              : actual.valorPagar,
-          codigoReferencia: data.codigo_referencia ?? actual.codigoReferencia,
-          requiereManual: false,
-          ultimoMovimiento: "SALIDA",
-          error: abre ? null : data.motivo,
-        }));
-        if (abre) {
-          setMensajeExito(data.motivo || `Salida autorizada para ${limpia}.`);
-          showToast({
-            variant: "success",
-            title: "Salida autorizada",
-            message: data.motivo || `Barrera abierta para ${limpia}.`,
-          });
-        } else {
-          setMensajeError(
-            data.motivo || "La barrera no abrió por saldo pendiente.",
-          );
-          showToast({
-            variant: "warning",
-            title: "Salida retenida",
-            message: data.motivo || "Valida primero el código de referencia.",
-          });
-        }
-        await refrescarVehiculosActivos();
-        return data;
+        return await aplicarResultadoSalida(data, limpia);
       } catch (requestError) {
         aplicarErrorOperacion(requestError, {
           fallbackMessage: "No fue posible validar la salida del vehículo.",
           placaDetectada: limpia,
+          carril: "SALIDA",
         });
         return null;
       } finally {
@@ -628,12 +720,70 @@ export function useOperatorController({
     },
     [
       aplicarErrorOperacion,
+      aplicarResultadoSalida,
       carrilSalidaId,
       limpiarMensajes,
-      panel.placa,
       placa,
-      refrescarVehiculosActivos,
-      showToast,
+    ],
+  );
+
+  const registrarSalidaPorImagen = useCallback(
+    async (event, overrides = {}) => {
+      const archivo = event?.target?.files?.[0];
+      if (!archivo) return null;
+
+      limpiarMensajes();
+      if (!carrilSalidaId) {
+        setMensajeError(
+          "Selecciona un carril de salida antes de subir la imagen.",
+        );
+        if (event.target) event.target.value = "";
+        return null;
+      }
+
+      setCargando(true);
+      try {
+        const formData = new FormData();
+        formData.append("imagen", archivo);
+        formData.append("carril_id", carrilSalidaId);
+
+        const placaManualOverride = normalizarPlaca(overrides.placaSimulada);
+        if (placaManualOverride) {
+          formData.append("placa_simulada", placaManualOverride);
+          formData.append(
+            "confianza_simulada",
+            String(overrides.confianzaSimulada ?? confianza ?? 0.98),
+          );
+        }
+
+        const data = await registerExitByImage(formData);
+        return await aplicarResultadoSalida(
+          data,
+          placaManualOverride || extraerPlacaDesdeNombreArchivo(archivo.name),
+        );
+      } catch (requestError) {
+        const placaDetectada =
+          normalizarPlaca(overrides.placaSimulada) ||
+          extraerPlacaDesdeNombreArchivo(archivo.name);
+        aplicarErrorOperacion(requestError, {
+          fallbackMessage: "No fue posible procesar la imagen de salida.",
+          placaDetectada,
+          carril: "SALIDA",
+        });
+        return null;
+      } finally {
+        setCargando(false);
+        if (event?.target) {
+          event.target.value = "";
+        }
+      }
+    },
+    [
+      aplicarErrorOperacion,
+      aplicarResultadoSalida,
+      carrilSalidaId,
+      confianza,
+      limpiarMensajes,
     ],
   );
 
@@ -768,6 +918,8 @@ export function useOperatorController({
     filtroEstadoActivos,
     setFiltroEstadoActivos,
     panel,
+    ultimaOperacionEntrada,
+    ultimaOperacionSalida,
     ultimoTicket,
     cargando,
     cargandoDatos,
@@ -787,11 +939,14 @@ export function useOperatorController({
     limpiarMensajes,
     cargarDatosOperativos,
     refrescarVehiculosActivos,
+    actualizacionOcupacion,
+    refrescarOcupacion,
     buscarVehiculoActivo,
     registrarEntradaManual,
     confirmarPlacaManual,
     manejarSubidaImagen,
     validarSalida,
+    registrarSalidaPorImagen,
     copiarCodigo,
   };
 }

@@ -39,6 +39,8 @@ export function PanelOperador({
     filtroEstadoActivos,
     setFiltroEstadoActivos,
     panel,
+    ultimaOperacionEntrada,
+    ultimaOperacionSalida,
     ultimoTicket,
     cargando,
     cargandoDatos,
@@ -56,11 +58,14 @@ export function PanelOperador({
     irACajaConVehiculo,
     cargarDatosOperativos,
     refrescarVehiculosActivos,
+    actualizacionOcupacion,
+    refrescarOcupacion,
     buscarVehiculoActivo,
     registrarEntradaManual,
     confirmarPlacaManual,
     manejarSubidaImagen,
     validarSalida,
+    registrarSalidaPorImagen,
     copiarCodigo,
   } = useOperatorController({ estadoInicial });
 
@@ -103,6 +108,7 @@ export function PanelOperador({
 
       {ventanaActiva === "control" && (
         <LaneControlView
+          actualizacionOcupacion={actualizacionOcupacion}
           carrilEntradaId={carrilEntradaId}
           carrilSalidaId={carrilSalidaId}
           carrilesEntrada={carrilesEntrada}
@@ -112,10 +118,13 @@ export function PanelOperador({
           onOpenManual={abrirModalManual}
           onOpenPago={(codigoRef, placaRef) => abrirModalPago(codigoRef, placaRef)}
           onOpenSalida={abrirModalSalida}
+          onRefreshOcupacion={refrescarOcupacion}
           onSelectCarrilEntrada={setCarrilEntradaId}
           onSelectCarrilSalida={setCarrilSalidaId}
           panel={panel}
           sinTarifasActivas={sinTarifasActivas}
+          ultimaOperacionEntrada={ultimaOperacionEntrada}
+          ultimaOperacionSalida={ultimaOperacionSalida}
           ultimoTicket={ultimoTicket}
         />
       )}
@@ -177,10 +186,10 @@ export function PanelOperador({
         carrilSalidaId={carrilSalidaId}
         carrilesSalida={carrilesSalida}
         errorMessage={mensajeError}
-        initialPlate={panel.placa}
         isOpen={activeModal === "salida"}
         onClose={cerrarModal}
         onSelectCarrilSalida={setCarrilSalidaId}
+        onSelectImagenSalida={registrarSalidaPorImagen}
         onSubmitSalida={validarSalida}
       />
 

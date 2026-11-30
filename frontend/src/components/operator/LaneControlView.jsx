@@ -10,6 +10,119 @@ import Alert from "../Alert.jsx";
 import { EstadoBadge } from "../EstadoBadge.jsx";
 import { PanelBarrera } from "../PanelBarrera.jsx";
 
+function LaneCard({
+  testId,
+  estadoTestId,
+  ultimaOperacionTestId,
+  title,
+  estado,
+  carriles,
+  value,
+  onChange,
+  placeholder,
+  required = false,
+  cuposResumen = null,
+  ultimaOperacion,
+  actionLabel,
+  actionClassName,
+  actionTestId,
+  onAction,
+}) {
+  return (
+    <section
+      className={`lane-card lane-card--${estado.tone}`}
+      data-testid={testId}
+    >
+      <div className="lane-card-header">
+        <h4 className="lane-card-title">{title}</h4>
+        <span
+          className={`lane-status-badge lane-status-badge--${estado.tone}`}
+          data-testid={estadoTestId}
+        >
+          {estado.label}
+        </span>
+      </div>
+
+      <label className="field">
+        <span className="field-label">{title}</span>
+        <select
+          aria-label={title}
+          onChange={(event) => onChange(event.target.value)}
+          required={required}
+          value={value}
+        >
+          <option value="">{placeholder}</option>
+          {carriles.map((carril) => (
+            <option key={carril.id} value={carril.id}>
+              {carril.sede_nombre} · {carril.id.slice(0, 8)}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {cuposResumen && (
+        <div className="lane-type-quotas">
+          {["carro", "moto"].map((tipo) => {
+            const resumen = cuposResumen[tipo];
+            const lleno = resumen.estado === "LLENO";
+            return (
+              <div
+                className="lane-type-quota-row"
+                data-testid={`carril-entrada-cupo-${tipo}`}
+                key={tipo}
+              >
+                <span>{tipo === "carro" ? "Carros" : "Motos"}</span>
+                <span
+                  className={`lane-type-quota-badge ${
+                    lleno
+                      ? "lane-type-quota-badge--danger"
+                      : "lane-type-quota-badge--success"
+                  }`}
+                >
+                  {resumen.estado}
+                </span>
+                <span className="tabular-nums">{resumen.libres} libres</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="lane-last-operation" data-testid={ultimaOperacionTestId}>
+        <span className="lane-last-operation-label">Última operación</span>
+        {!value ? (
+          <p className="lane-last-operation-empty">Sin carril seleccionado</p>
+        ) : ultimaOperacion ? (
+          <div className="lane-last-operation-body">
+            {ultimaOperacion.placa && (
+              <strong className="tabular-nums">{ultimaOperacion.placa}</strong>
+            )}
+            <span>{ultimaOperacion.resumen}</span>
+            {ultimaOperacion.hora && (
+              <span className="muted tabular-nums">
+                {formatearHoraCorta(ultimaOperacion.hora)}
+              </span>
+            )}
+          </div>
+        ) : (
+          <p className="lane-last-operation-empty">Sin operaciones registradas.</p>
+        )}
+      </div>
+
+      <div className="lane-card-actions">
+        <button
+          className={actionClassName}
+          data-testid={actionTestId}
+          onClick={onAction}
+          type="button"
+        >
+          {actionLabel}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export default function LaneControlView({
   carrilesEntrada,
   carrilesSalida,
@@ -19,7 +132,11 @@ export default function LaneControlView({
   onSelectCarrilSalida,
   sinTarifasActivas,
   panel,
+  ultimaOperacionEntrada = null,
+  ultimaOperacionSalida = null,
   ultimoTicket,
+  actualizacionOcupacion = 0,
+  onRefreshOcupacion,
   onOpenIngreso,
   onOpenSalida,
   onOpenPago,
@@ -29,9 +146,10 @@ export default function LaneControlView({
   const [ocupacion, setOcupacion] = useState(null);
   const [ocupacionCargando, setOcupacionCargando] = useState(false);
   const [ocupacionError, setOcupacionError] = useState("");
-  const [actualizacionOcupacion, setActualizacionOcupacion] = useState(0);
+  const [localActualizacion, setLocalActualizacion] = useState(0);
   const sedeId = carrilesEntrada.find((carril) => carril.id === carrilEntradaId)
     ?.sede_id;
+  const triggerOcupacion = actualizacionOcupacion + localActualizacion;
 
   useEffect(() => {
     let active = true;
@@ -44,7 +162,7 @@ export default function LaneControlView({
       };
     }
 
-    setOcupacion(null);
+    setOcupacion((prev) => (prev?.sede_id === sedeId ? prev : null));
     setOcupacionCargando(true);
     setOcupacionError("");
     getSiteOccupancy(sedeId)
@@ -64,7 +182,20 @@ export default function LaneControlView({
     return () => {
       active = false;
     };
-  }, [sedeId, actualizacionOcupacion]);
+  }, [sedeId, triggerOcupacion]);
+
+  const ambosLlenos =
+    ocupacion?.carro?.estado === "LLENO" &&
+    ocupacion?.moto?.estado === "LLENO";
+  const estadoEntrada = !carrilEntradaId
+    ? { label: "Sin carril", tone: "neutral" }
+    : ambosLlenos
+      ? { label: "LLENO", tone: "danger" }
+      : { label: "ABIERTO", tone: "success" };
+
+  const estadoSalida = !carrilSalidaId
+    ? { label: "Sin carril", tone: "neutral" }
+    : { label: "ABIERTO", tone: "success" };
 
   return (
     <div className="operator-hero-grid">
@@ -88,9 +219,13 @@ export default function LaneControlView({
             <button
               className="button button-secondary button-small"
               disabled={!sedeId || ocupacionCargando}
-              onClick={() =>
-                setActualizacionOcupacion((actual) => actual + 1)
-              }
+              onClick={() => {
+                if (onRefreshOcupacion) {
+                  onRefreshOcupacion();
+                } else {
+                  setLocalActualizacion((actual) => actual + 1);
+                }
+              }}
               type="button"
             >
               {ocupacionCargando ? "Actualizando..." : "Actualizar"}
@@ -157,39 +292,42 @@ export default function LaneControlView({
         )}
 
         <div className="form-stack">
-          <div className="form-row">
-            <label className="field">
-              <span className="field-label">Carril de entrada</span>
-              <select
-                aria-label="Carril de entrada"
-                onChange={(event) => onSelectCarrilEntrada(event.target.value)}
-                required
-                value={carrilEntradaId}
-              >
-                <option value="">Selecciona carril de entrada</option>
-                {carrilesEntrada.map((carril) => (
-                  <option key={carril.id} value={carril.id}>
-                    {carril.sede_nombre} · {carril.id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div className="lane-cards-grid">
+            <LaneCard
+              actionClassName="button button-primary"
+              actionLabel="Registrar ingreso"
+              actionTestId="btn-abrir-ingreso"
+              carriles={carrilesEntrada}
+              cuposResumen={carrilEntradaId ? ocupacion : null}
+              estado={estadoEntrada}
+              estadoTestId="carril-entrada-estado"
+              onAction={onOpenIngreso}
+              onChange={onSelectCarrilEntrada}
+              placeholder="Selecciona carril de entrada"
+              required
+              testId="tarjeta-carril-entrada"
+              title="Carril de entrada"
+              ultimaOperacion={ultimaOperacionEntrada}
+              ultimaOperacionTestId="carril-entrada-ultima-operacion"
+              value={carrilEntradaId}
+            />
 
-            <label className="field">
-              <span className="field-label">Carril de salida</span>
-              <select
-                aria-label="Carril de salida"
-                onChange={(event) => onSelectCarrilSalida(event.target.value)}
-                value={carrilSalidaId}
-              >
-                <option value="">Selecciona carril de salida</option>
-                {carrilesSalida.map((carril) => (
-                  <option key={carril.id} value={carril.id}>
-                    {carril.sede_nombre} · {carril.id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <LaneCard
+              actionClassName="button button-navy"
+              actionLabel="Validar salida"
+              actionTestId="btn-abrir-salida"
+              carriles={carrilesSalida}
+              estado={estadoSalida}
+              estadoTestId="carril-salida-estado"
+              onAction={onOpenSalida}
+              onChange={onSelectCarrilSalida}
+              placeholder="Selecciona carril de salida"
+              testId="tarjeta-carril-salida"
+              title="Carril de salida"
+              ultimaOperacion={ultimaOperacionSalida}
+              ultimaOperacionTestId="carril-salida-ultima-operacion"
+              value={carrilSalidaId}
+            />
           </div>
 
           <div
@@ -197,22 +335,6 @@ export default function LaneControlView({
             className="btn-group"
             style={{ flexWrap: "wrap" }}
           >
-            <button
-              className="button button-primary"
-              data-testid="btn-abrir-ingreso"
-              onClick={onOpenIngreso}
-              type="button"
-            >
-              Registrar ingreso
-            </button>
-            <button
-              className="button button-navy"
-              data-testid="btn-abrir-salida"
-              onClick={onOpenSalida}
-              type="button"
-            >
-              Validar salida
-            </button>
             <button
               className="button button-secondary"
               data-testid="btn-abrir-pago"

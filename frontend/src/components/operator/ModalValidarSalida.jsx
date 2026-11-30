@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { formatearCOP } from "../../utils/formatters.js";
 import { normalizarPlaca, validarFormatoPlaca } from "../../utils/placa.js";
 import Alert from "../Alert.jsx";
+import { IconUpload } from "../Icons.jsx";
 import Modal from "../ui/Modal.jsx";
 
 export default function ModalValidarSalida({
@@ -12,16 +14,21 @@ export default function ModalValidarSalida({
   carrilSalidaId,
   onSelectCarrilSalida,
   onSubmitSalida,
+  onSelectImagenSalida,
   cargando,
   errorMessage = "",
 }) {
   const [placaSalida, setPlacaSalida] = useState("");
+  const [placaEditada, setPlacaEditada] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [resultadoPendiente, setResultadoPendiente] = useState(null);
 
   useEffect(() => {
     if (isOpen) {
       setPlacaSalida(normalizarPlaca(initialPlate));
+      setPlacaEditada(false);
       setLocalError("");
+      setResultadoPendiente(null);
     }
   }, [initialPlate, isOpen]);
 
@@ -30,9 +37,20 @@ export default function ModalValidarSalida({
     [placaSalida],
   );
 
+  function procesarResultadoSalida(resultado) {
+    if (!resultado) return;
+    if (resultado.barrera_abre) {
+      setResultadoPendiente(null);
+      onClose();
+      return;
+    }
+    setResultadoPendiente(resultado);
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setLocalError("");
+    setResultadoPendiente(null);
     const limpia = normalizarPlaca(placaSalida);
     if (!limpia) {
       setLocalError("Ingresa la placa del vehículo para validar la salida.");
@@ -43,9 +61,17 @@ export default function ModalValidarSalida({
       return;
     }
     const resultado = await onSubmitSalida(limpia);
-    if (resultado !== null) {
-      onClose();
-    }
+    procesarResultadoSalida(resultado);
+  }
+
+  async function handleImageChange(event) {
+    if (!onSelectImagenSalida) return;
+    setLocalError("");
+    setResultadoPendiente(null);
+    const limpia = normalizarPlaca(placaSalida);
+    const overrides = placaEditada && limpia ? { placaSimulada: limpia } : {};
+    const resultado = await onSelectImagenSalida(event, overrides);
+    procesarResultadoSalida(resultado);
   }
 
   return (
@@ -60,6 +86,17 @@ export default function ModalValidarSalida({
       <div className="modal-stack">
         {(localError || errorMessage) && (
           <Alert variant="error">{localError || errorMessage}</Alert>
+        )}
+
+        {resultadoPendiente && !resultadoPendiente.barrera_abre && (
+          <Alert variant="warning">
+            <span data-testid="salida-valor-pagar">
+              Valor a pagar: {formatearCOP(resultadoPendiente.valor ?? 0)}
+            </span>
+            {resultadoPendiente.codigo_referencia
+              ? ` · Referencia: ${resultadoPendiente.codigo_referencia}`
+              : ""}
+          </Alert>
         )}
 
         <form className="stack-form" onSubmit={handleSubmit} style={{ marginTop: 0 }}>
@@ -87,7 +124,9 @@ export default function ModalValidarSalida({
               autoFocus
               onChange={(event) => {
                 setPlacaSalida(normalizarPlaca(event.target.value));
+                setPlacaEditada(true);
                 setLocalError("");
+                setResultadoPendiente(null);
               }}
               placeholder="ABC123"
               value={placaSalida}
@@ -104,6 +143,25 @@ export default function ModalValidarSalida({
               </span>
             )}
           </label>
+
+          <div className="image-upload-row">
+            <label className="image-upload-button">
+              <IconUpload />
+              <span>
+                {cargando ? "Procesando imagen..." : "Cargar imagen de salida"}
+              </span>
+              <input
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                disabled={cargando || !carrilSalidaId}
+                hidden
+                onChange={handleImageChange}
+                type="file"
+              />
+            </label>
+            <span className="image-upload-hint">
+              Sube la imagen capturada en el carril de salida para validar la barrera.
+            </span>
+          </div>
 
           <div className="form-actions">
             <button

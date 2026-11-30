@@ -349,6 +349,23 @@ Las variables `LPR_READER_TYPE`, `LPR_IMAGE_STORAGE_PATH` y
 `LPR_IMAGE_MAX_BYTES` configuran el adaptador, el volumen local y el límite.
 La ruta guardada se registra en `evento_acceso.foto_url`.
 
+### Salida por imagen y ocupación por sede
+
+- `POST /api/v1/accesos/salida/imagen` (rol `OPERADOR`): recibe
+  `multipart/form-data` con `imagen`, `carril_id` (carril de sentido `SALIDA`)
+  y los campos opcionales `placa_simulada` y `confianza_simulada` (`0` a `1`).
+  Reutiliza la validación de salida de `ValidarSalidaVehiculoUseCase`: cuando
+  `barrera_abre` es `true`, registra el evento de salida y conserva `foto_url`;
+  cuando `barrera_abre` es `false` (por ejemplo, cobro pendiente), elimina la
+  foto guardada, devuelve `foto_url: null` y no modifica cobros existentes.
+  Errores principales: `409 PLACA_NO_ESTA_DENTRO`, `400 CARRIL_NO_ES_SALIDA`,
+  `422` por imagen inválida (`ARCHIVO_NO_ES_IMAGEN`, `NOMBRE_IMAGEN_INVALIDO`,
+  `PLACA_INVALIDA`) o confianza insuficiente (`CONFIANZA_LPR_INSUFICIENTE`), y
+  `413 IMAGEN_DEMASIADO_GRANDE`.
+- `GET /api/v1/sedes/{sede_id}/ocupacion`: consulta la capacidad, ocupación
+  física, cupos libres y estado (`DISPONIBLE` o `LLENO`) para `carro` y `moto`;
+  puede ser consultado por `OPERADOR` y `ADMINISTRADOR`.
+
 ### Flujo de pago por código de referencia (AUD-04 / HU-11)
 
 Al registrar el ingreso de un `CARRO` con cobro `PENDIENTE`, el sistema genera un
@@ -385,6 +402,19 @@ como `{ "codigo": "...", "mensaje": "..." }`:
 - `TARIFA_NO_CONFIGURADA` (`409`): no existe tarifa activa para sede/vehículo/franja.
 - `TARIFA_EN_USO` (`409`), `TARIFA_CON_VEHICULOS_DENTRO` (`409`), `VIGENCIA_SOLAPADA` (`409`), `TARIFA_DUPLICADA` (`409`), `RN_02` (`400`), `TARIFA_NO_ENCONTRADA` (`404`).
 - `REFERENCIA_NO_ENCONTRADA` (`404`), `REFERENCIA_YA_USADA` (`409`).
+
+## Limitaciones y trabajo futuro
+
+Pendientes menores identificados en revisión para iteraciones posteriores:
+
+- En `frontend/src/components/operator/ModalValidarSalida.jsx`, el `useEffect`
+  depende de `initialPlate` mientras el modal permanece abierto.
+- En `frontend/src/components/operator/ModalIngresoVehiculo.jsx`, `localError`
+  se conserva si el usuario cierra y vuelve a abrir el modal tras un error.
+- Falta una prueba de integración dedicada para baja confianza
+  (`422 CONFIANZA_LPR_INSUFICIENTE`) en `POST /api/v1/accesos/salida/imagen`
+  (actualmente cubierta indirectamente mediante el helper compartido con
+  ingreso por imagen).
 
 ## Flujo Git y commits
 
