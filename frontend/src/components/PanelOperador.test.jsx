@@ -1333,7 +1333,7 @@ it("muestra ABIERTO en el carril de entrada con cupo libre sin depender del carr
   expect(tarjetaSalida).toHaveTextContent("Sin carril seleccionado");
 });
 
-it("muestra LLENO en el carril de entrada cuando no hay cupo de CARRO mientras salida sigue ABIERTO", async () => {
+it("muestra LLENO en el carril de entrada cuando CARRO y MOTO están llenos mientras salida sigue ABIERTO", async () => {
   getSiteOccupancy.mockResolvedValueOnce({
     sede_id: "site-1",
     sede_nombre: "Sede central",
@@ -1347,9 +1347,9 @@ it("muestra LLENO en el carril de entrada cuando no hay cupo de CARRO mientras s
     moto: {
       tipo_vehiculo: "MOTO",
       capacidad: 10,
-      ocupados: 4,
-      libres: 6,
-      estado: "DISPONIBLE",
+      ocupados: 10,
+      libres: 0,
+      estado: "LLENO",
     },
   });
   listActiveVehicles.mockResolvedValue([]);
@@ -1744,4 +1744,141 @@ it("exige ingresar placa en salida manual sin usar la placa del último ingreso"
     "Ingresa la placa del vehículo para validar la salida.",
   );
   expect(registerExit).not.toHaveBeenCalled();
+});
+
+async function renderCarrilesConOcupacion({
+  carroLibres,
+  carroCapacidad = 20,
+  motoLibres,
+  motoCapacidad = 10,
+}) {
+  getSiteOccupancy.mockResolvedValueOnce({
+    sede_id: "site-1",
+    sede_nombre: "Sede central",
+    carro: {
+      tipo_vehiculo: "CARRO",
+      capacidad: carroCapacidad,
+      ocupados: carroCapacidad - carroLibres,
+      libres: carroLibres,
+      estado: carroLibres === 0 ? "LLENO" : "DISPONIBLE",
+    },
+    moto: {
+      tipo_vehiculo: "MOTO",
+      capacidad: motoCapacidad,
+      ocupados: motoCapacidad - motoLibres,
+      libres: motoLibres,
+      estado: motoLibres === 0 ? "LLENO" : "DISPONIBLE",
+    },
+  });
+  listActiveVehicles.mockResolvedValue([]);
+  listCarriles.mockResolvedValue([
+    {
+      id: "lane-in-12345678",
+      sentido: "ENTRADA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+    {
+      id: "lane-out-12345678",
+      sentido: "SALIDA",
+      sede_id: "site-1",
+      sede_nombre: "Sede central",
+    },
+  ]);
+
+  renderConSesion();
+  await waitFor(() => expect(getSiteOccupancy).toHaveBeenCalledTimes(1));
+
+  return {
+    tarjetaEntrada: await screen.findByTestId("tarjeta-carril-entrada"),
+    tarjetaSalida: screen.getByTestId("tarjeta-carril-salida"),
+  };
+}
+
+it("mantiene entrada ABIERTO si carros está LLENO pero motos tiene cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 0,
+    motoLibres: 6,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+      /Carros.*LLENO.*0 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*DISPONIBLE.*6 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("mantiene entrada ABIERTO si motos está LLENO pero carros tiene cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 5,
+    motoLibres: 0,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+      /Motos.*LLENO.*0 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+    /Carros.*DISPONIBLE.*5 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("muestra entrada LLENO solo cuando carros y motos están LLENO y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 0,
+    motoLibres: 0,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+      "LLENO",
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+    /Carros.*LLENO.*0 libres/i,
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*LLENO.*0 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+});
+
+it("muestra entrada ABIERTO con cifras por tipo cuando ambos tienen cupo libre y salida sigue ABIERTO", async () => {
+  const { tarjetaEntrada, tarjetaSalida } = await renderCarrilesConOcupacion({
+    carroLibres: 8,
+    motoLibres: 6,
+  });
+
+  await waitFor(() =>
+    expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-carro")).toHaveTextContent(
+      /Carros.*DISPONIBLE.*8 libres/i,
+    ),
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
+  expect(within(tarjetaEntrada).getByTestId("carril-entrada-cupo-moto")).toHaveTextContent(
+    /Motos.*DISPONIBLE.*6 libres/i,
+  );
+  expect(within(tarjetaSalida).getByTestId("carril-salida-estado")).toHaveTextContent(
+    "ABIERTO",
+  );
 });

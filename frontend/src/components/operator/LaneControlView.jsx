@@ -21,6 +21,7 @@ function LaneCard({
   onChange,
   placeholder,
   required = false,
+  cuposResumen = null,
   ultimaOperacion,
   actionLabel,
   actionClassName,
@@ -58,6 +59,34 @@ function LaneCard({
           ))}
         </select>
       </label>
+
+      {cuposResumen && (
+        <div className="lane-type-quotas">
+          {["carro", "moto"].map((tipo) => {
+            const resumen = cuposResumen[tipo];
+            const lleno = resumen.estado === "LLENO";
+            return (
+              <div
+                className="lane-type-quota-row"
+                data-testid={`carril-entrada-cupo-${tipo}`}
+                key={tipo}
+              >
+                <span>{tipo === "carro" ? "Carros" : "Motos"}</span>
+                <span
+                  className={`lane-type-quota-badge ${
+                    lleno
+                      ? "lane-type-quota-badge--danger"
+                      : "lane-type-quota-badge--success"
+                  }`}
+                >
+                  {resumen.estado}
+                </span>
+                <span className="tabular-nums">{resumen.libres} libres</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="lane-last-operation" data-testid={ultimaOperacionTestId}>
         <span className="lane-last-operation-label">Última operación</span>
@@ -155,9 +184,12 @@ export default function LaneControlView({
     };
   }, [sedeId, triggerOcupacion]);
 
+  const ambosLlenos =
+    ocupacion?.carro?.estado === "LLENO" &&
+    ocupacion?.moto?.estado === "LLENO";
   const estadoEntrada = !carrilEntradaId
     ? { label: "Sin carril", tone: "neutral" }
-    : ocupacion?.carro?.estado === "LLENO"
+    : ambosLlenos
       ? { label: "LLENO", tone: "danger" }
       : { label: "ABIERTO", tone: "success" };
 
@@ -266,6 +298,7 @@ export default function LaneControlView({
               actionLabel="Registrar ingreso"
               actionTestId="btn-abrir-ingreso"
               carriles={carrilesEntrada}
+              cuposResumen={carrilEntradaId ? ocupacion : null}
               estado={estadoEntrada}
               estadoTestId="carril-entrada-estado"
               onAction={onOpenIngreso}
