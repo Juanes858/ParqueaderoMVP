@@ -694,9 +694,9 @@ export function useOperatorController({
         return null;
       }
 
-      const limpia = normalizarPlaca(placaObjetivo ?? (placa || panel.placa));
+      const limpia = normalizarPlaca(placaObjetivo ?? placa);
       if (!limpia) {
-        setMensajeError("Ingresa o selecciona una placa para validar la salida.");
+        setMensajeError("Ingresa la placa del vehículo para validar la salida.");
         return null;
       }
 
@@ -723,7 +723,6 @@ export function useOperatorController({
       aplicarResultadoSalida,
       carrilSalidaId,
       limpiarMensajes,
-      panel.placa,
       placa,
     ],
   );

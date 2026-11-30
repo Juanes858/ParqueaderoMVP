@@ -19,12 +19,14 @@ export default function ModalValidarSalida({
   errorMessage = "",
 }) {
   const [placaSalida, setPlacaSalida] = useState("");
+  const [placaEditada, setPlacaEditada] = useState(false);
   const [localError, setLocalError] = useState("");
   const [resultadoPendiente, setResultadoPendiente] = useState(null);
 
   useEffect(() => {
     if (isOpen) {
       setPlacaSalida(normalizarPlaca(initialPlate));
+      setPlacaEditada(false);
       setLocalError("");
       setResultadoPendiente(null);
     }
@@ -67,9 +69,8 @@ export default function ModalValidarSalida({
     setLocalError("");
     setResultadoPendiente(null);
     const limpia = normalizarPlaca(placaSalida);
-    const resultado = await onSelectImagenSalida(event, {
-      placaSimulada: limpia || undefined,
-    });
+    const overrides = placaEditada && limpia ? { placaSimulada: limpia } : {};
+    const resultado = await onSelectImagenSalida(event, overrides);
     procesarResultadoSalida(resultado);
   }
 
@@ -123,6 +124,7 @@ export default function ModalValidarSalida({
               autoFocus
               onChange={(event) => {
                 setPlacaSalida(normalizarPlaca(event.target.value));
+                setPlacaEditada(true);
                 setLocalError("");
                 setResultadoPendiente(null);
               }}

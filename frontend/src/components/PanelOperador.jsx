@@ -186,7 +186,6 @@ export function PanelOperador({
         carrilSalidaId={carrilSalidaId}
         carrilesSalida={carrilesSalida}
         errorMessage={mensajeError}
-        initialPlate={panel.placa}
         isOpen={activeModal === "salida"}
         onClose={cerrarModal}
         onSelectCarrilSalida={setCarrilSalidaId}
